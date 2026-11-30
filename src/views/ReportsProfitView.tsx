@@ -84,6 +84,9 @@ export const ReportsProfitView: React.FC = () => {
     setPurchaseReportError(null);
     setPurchaseReportLoading(true);
     void getPurchaseReport(authSession.token, `${from}T00:00:00`, `${to}T23:59:59`).then((result) => {
+      if (result.postedPurchaseTotal == null || !Number.isFinite(Number(result.postedPurchaseTotal))) {
+        throw new Error('Posted purchase total is unavailable from the reporting API.');
+      }
       if (!cancelled) setApiPurchaseReport(result);
     }).catch((error) => {
       if (!cancelled) {
@@ -97,7 +100,7 @@ export const ReportsProfitView: React.FC = () => {
   }, [report, authSession, from, to, showToast]);
   const salesInvoices = apiSalesReport?.invoices as any[] | undefined;
   const apiTotalSales = Number(apiSalesReport?.totals?.sales ?? 0);
-  const netPurchases = apiPurchaseReport ? Number(apiPurchaseReport.netTotal) : null;
+  const postedPurchases = apiPurchaseReport ? Number(apiPurchaseReport.postedPurchaseTotal) : null;
   const profitTotals = apiProfit?.totals;
   const displayedNetSales = report === 'profit' && profitTotals
     ? Number(profitTotals.netSales ?? (apiProfit.invoices || []).reduce((total: number, invoice: any) => total + (invoice.items || []).reduce((invoiceTotal: number, item: any) => invoiceTotal + Number(item.saleAmount || 0), 0), 0))
@@ -225,7 +228,7 @@ export const ReportsProfitView: React.FC = () => {
           <section className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
             {([
               ['Net sales', Math.max(0, displayedNetSales), ShoppingCart],
-              ['Net purchases', netPurchases === null ? null : Math.max(0, netPurchases), Package],
+              ['Purchases', postedPurchases, Package],
               ['Expenses', Math.max(0, displayedExpenses), Wallet],
               ['Net profit', Math.max(0, displayedNetProfit), TrendingUp],
             ] as Array<[string, number | null, LucideIcon]>).map(([label, value, Icon], index) => (
@@ -235,11 +238,11 @@ export const ReportsProfitView: React.FC = () => {
                 <div className="relative mt-2 text-2xl font-bold tracking-tight text-[#262522]">
                   {report === 'daily' && label === 'Net profit' && !profitTotals
                     ? profitLoading ? <LoaderOne /> : '—'
-                    : label === 'Net purchases' && purchaseReportLoading
+                    : label === 'Purchases' && purchaseReportLoading
                       ? <LoaderOne />
-                      : label === 'Net purchases' && purchaseReportError
+                      : label === 'Purchases' && purchaseReportError
                         ? 'Unavailable'
-                        : label === 'Net purchases' && !apiPurchaseReport
+                        : label === 'Purchases' && (!apiPurchaseReport || postedPurchases === null)
                           ? '—'
                           : report === 'daily' && label === 'Expenses' && !apiExpenseReport
                       ? expenseLoading ? <LoaderOne /> : '—'
@@ -252,7 +255,7 @@ export const ReportsProfitView: React.FC = () => {
                         formatter={(amount) => formatCurrency(value !== null && Number.isInteger(value) ? Math.round(amount) : Number(amount.toFixed(2)))}
                       />}
                 </div>
-                {label === 'Net purchases' && purchaseReportError && <div className="relative mt-1 text-xs text-red-700">Purchase totals could not be loaded.</div>}
+                {label === 'Purchases' && purchaseReportError && <div className="relative mt-1 text-xs text-red-700">Purchase totals could not be loaded.</div>}
               </div>
             ))}
           </section>

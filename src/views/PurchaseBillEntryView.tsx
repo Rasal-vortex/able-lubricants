@@ -425,7 +425,13 @@ export const PurchaseBillEntryView: React.FC = () => {
         `${p.partyName} ${p.items.map((item) => item.name).join(" ")} ${p.invoiceNumber}`
           .toLowerCase()
           .includes(searchTerm)),
-  );
+  ).slice().sort((left, right) => {
+    const leftTimestamp = new Date(historyMode === "cancelled" ? left.cancellation?.cancelledAt || left.createdAt || left.invoiceDate : left.createdAt || left.invoiceDate).getTime();
+    const rightTimestamp = new Date(historyMode === "cancelled" ? right.cancellation?.cancelledAt || right.createdAt || right.invoiceDate : right.createdAt || right.invoiceDate).getTime();
+    const safeLeft = Number.isFinite(leftTimestamp) ? leftTimestamp : 0;
+    const safeRight = Number.isFinite(rightTimestamp) ? rightTimestamp : 0;
+    return safeRight - safeLeft || right.id.localeCompare(left.id);
+  });
   const historyPageCount = Math.max(1, Math.ceil(filtered.length / DEFAULT_PAGE_SIZE));
   const safeHistoryPage = Math.min(historyPage, historyPageCount);
   const pagePurchases = getPageRecords(filtered, safeHistoryPage);
@@ -601,14 +607,16 @@ export const PurchaseBillEntryView: React.FC = () => {
               </div>
               {supplierCreditLoading && <p className="text-xs text-[#77736d]">Checking supplier credit…</p>}
               {supplierCreditError && <p role="alert" className="text-xs text-red-700">Could not check supplier credit. <button type="button" onClick={() => setSupplierCreditRefresh((value) => value + 1)} className="font-semibold underline">Try again</button></p>}
-              {supplierCreditAvailable > 0 && <p className="rounded-lg bg-[#f4f7f2] px-3 py-2 text-xs text-[#4c6b45]">Available supplier credit: <strong>{formatCurrency(supplierCreditAvailable)}</strong>. It is applied to older unpaid purchases first; this invoice is estimated to receive <strong>{formatCurrency(supplierCreditApplied)}</strong>.</p>}
             </section>
 
             <section className="flex flex-col rounded-2xl border border-[#f0dfb4] bg-[#fff9ec] p-4 shadow-[0_3px_12px_rgba(37,27,12,.06)] md:p-5">
               <h2 className="mb-4 flex h-9 items-center gap-2 text-lg font-bold text-[#272727]"><span className="flex w-9 items-center justify-center text-[#9c6a00]"><span className="material-symbols-outlined">receipt_long</span></span>Summary</h2>
               <div className="flex justify-between py-1 text-sm text-[#514a3d]"><span>Invoice total</span><strong className="text-[#272727]">{formatCurrency(totalAmount)}</strong></div>
-              {supplierCreditApplied > 0 && <div className="flex justify-between py-1 text-sm text-[#4c6b45]"><span>Supplier credit applied</span><strong>{formatCurrency(supplierCreditApplied)}</strong></div>}
               <div className="flex justify-between py-1 text-sm text-[#514a3d]"><span>Amount paid</span><strong className="text-[#272727]">{formatCurrency(paid)}</strong></div>
+              <div className="my-2 space-y-1 rounded-lg bg-[#f1f6ef] px-3 py-2 text-xs text-[#4c6b45]">
+                <div className="flex justify-between gap-3"><span>Available supplier credit</span><strong className="shrink-0">{supplierCreditReady ? formatCurrency(supplierCreditAvailable) : supplierCreditLoading ? "Checking…" : supplierCreditError ? "Unavailable" : "—"}</strong></div>
+                <div className="flex justify-between gap-3"><span>Credit applied to this bill (estimate)</span><strong className="shrink-0">{supplierCreditReady ? `−${formatCurrency(supplierCreditApplied)}` : "—"}</strong></div>
+              </div>
               <div className="mt-2 flex justify-between border-t border-[#eadfc4] py-3 text-base font-bold"><span className="text-[#9c6a00]">Balance due</span><strong className="text-[#9c6a00]">{formatCurrency(dueAfterSupplierCredit)}</strong></div>
               <button type="submit" disabled={saving || paymentExceedsTotal || !supplierCreditReady} className="mt-auto flex h-12 w-full items-center justify-center gap-2 rounded-lg bg-[#ffe078] px-5 font-bold text-[#332711] shadow-sm transition hover:bg-[#ffd64d] focus:outline-none focus:ring-2 focus:ring-[#e8c64e] disabled:cursor-not-allowed disabled:opacity-60"><span className="material-symbols-outlined">save</span>{saving ? "Saving purchase…" : "Save purchase"}</button>
             </section>

@@ -638,6 +638,7 @@ export interface PurchaseReportEvent {
 export interface PurchaseReportResponse {
   count: number;
   postedCount: number;
+  postedPurchaseTotal: string | number;
   cancelledPurchaseCount: number;
   total: string | number;
   grossTotal: string | number;

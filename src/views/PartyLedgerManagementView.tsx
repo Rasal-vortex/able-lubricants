@@ -29,6 +29,7 @@ type SupplierLedgerPurchase = {
   purchaseNumber: string;
   supplierInvoiceNumber?: string | null;
   date: string;
+  createdAt?: string;
   total: string | number;
   paid: string | number;
   creditApplied: string | number;
@@ -251,9 +252,13 @@ export const PartyLedgerManagementView: React.FC = () => {
   const selectedSupplier = suppliers.find((supplier) => supplier.id === selectedSupplierId);
   const activePurchases = (ledger?.purchases || []).filter((purchase) => purchase.status !== 'CANCELLED');
   const displayedPurchases = showCancelledPurchases ? (ledger?.purchases || []) : activePurchases;
-  const newestFirstPurchases = [...displayedPurchases].sort((left, right) =>
-    new Date(right.date).getTime() - new Date(left.date).getTime(),
-  );
+  const newestFirstPurchases = [...displayedPurchases].sort((left, right) => {
+    const leftTimestamp = new Date(left.createdAt || left.date).getTime();
+    const rightTimestamp = new Date(right.createdAt || right.date).getTime();
+    const safeLeft = Number.isFinite(leftTimestamp) ? leftTimestamp : 0;
+    const safeRight = Number.isFinite(rightTimestamp) ? rightTimestamp : 0;
+    return safeRight - safeLeft || right.id.localeCompare(left.id);
+  });
   const purchasePageCount = Math.max(1, Math.ceil(newestFirstPurchases.length / DEFAULT_PAGE_SIZE));
   const safePurchasePage = Math.min(purchasePage, purchasePageCount);
   const pageLedgerPurchases = getPageRecords(newestFirstPurchases, safePurchasePage);
