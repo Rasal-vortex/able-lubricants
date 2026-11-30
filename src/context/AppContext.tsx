@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
 import {
   NavScreen,
   Product,
@@ -25,6 +25,8 @@ import {
   CreateProductPayload,
   StockAdjustmentPayload,
   SupplierPayload,
+  SupplierPaymentGroupDecision,
+  SupplierPaymentMethod,
   createCustomerRequest,
   createBrandRequest,
   createUnitRequest,
@@ -109,6 +111,80 @@ const mapCreditBill = (bill: ApiCreditBill): CreditBill => ({
   refunds: bill.refunds?.map((refund) => ({ ...refund, amount: Number(refund.amount) })),
   payments: bill.payments?.map((payment) => ({ ...payment, amount: Number(payment.amount) })),
 });
+
+const mapSupplierLedgerReports = (ledgers: any[]) => {
+  const purchaseRows: PurchaseBill[] = [];
+  const ledgerRows: PartyLedgerEntry[] = [];
+  for (const ledger of ledgers) {
+    for (const purchase of ledger.purchases || []) {
+      const invoiceNumber = purchase.supplierInvoiceNumber || purchase.purchaseNumber;
+      const amountPaid = Number(purchase.paid) || 0;
+      const totalAmount = Number(purchase.total) || 0;
+      const creditApplied = Number(purchase.creditApplied) || 0;
+      const outstanding = Number(purchase.outstanding) || 0;
+      purchaseRows.push({
+        id: purchase.id,
+        supplierId: ledger.supplier?.id,
+        status: purchase.status === 'CANCELLED' ? 'CANCELLED' : outstanding > 0 ? (amountPaid + creditApplied > 0 ? 'PARTIALLY_PAID' : 'UNPAID') : 'PAID',
+        invoiceNumber,
+        partyName: ledger.supplier?.name || '',
+        invoiceDate: String(purchase.date || '').slice(0, 10),
+        items: (purchase.items || []).map((item: any) => ({
+          id: item.id,
+          productId: item.productId || undefined,
+          name: item.productName || 'Product',
+          unit: item.unitName || '',
+          quantity: Number(item.quantity) || 0,
+          sellingPrice: 0,
+          purchaseRate: Number(item.purchaseRate) || 0,
+          mrp: null,
+          totalAmount: Number(item.lineTotal) || 0,
+        })),
+        subtotal: totalAmount,
+        taxShipping: 0,
+        totalAmount,
+        amountPaid,
+        supplierCreditApplied: creditApplied,
+        outstandingBalance: outstanding,
+        payments: (purchase.payments || []).map((payment: any) => ({
+          id: payment.id,
+          paymentGroupId: payment.paymentGroupId ?? null,
+          amount: Number(payment.amount) || 0,
+          method: payment.method,
+          date: String(payment.date || ''),
+          receiptNumber: payment.receiptNumber ?? null,
+        })),
+        cancellation: purchase.cancellation ? {
+          reason: purchase.cancellation.reason,
+          cancelledAt: purchase.cancellation.cancelledAt,
+          cancellationMode: purchase.cancellation.cancellationMode,
+          refund: purchase.cancellation.refund ? {
+            amount: Number(purchase.cancellation.refund.amount) || 0,
+            settled: Number(purchase.cancellation.refund.settled) || 0,
+            pending: Number(purchase.cancellation.refund.pending) || 0,
+            status: purchase.cancellation.refund.status,
+          } : undefined,
+        } : undefined,
+      });
+      (purchase.payments || []).forEach((payment: any) => ledgerRows.push({
+        id: payment.id,
+        supplierId: ledger.supplier?.id,
+        partyName: ledger.supplier?.name || '',
+        invoiceNumber,
+        invoiceDate: String(purchase.date || '').slice(0, 10),
+        billAmount: 0,
+        paymentDate: String(payment.date || '').slice(0, 10),
+        amountPaid: Number(payment.amount) || 0,
+        outstandingBalance: outstanding,
+        transactionType: 'PAYMENTS',
+        paymentMode: toPaymentMethodLabel(payment.method) || payment.method,
+        partyType: 'supplier',
+      }));
+    }
+  }
+  purchaseRows.sort((left, right) => right.invoiceDate.localeCompare(left.invoiceDate));
+  return { purchaseRows, ledgerRows };
+};
 
 const DEMO_STORAGE_PREFIX = 'able_lubes_demo_v1_';
 const isUuid = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
@@ -254,8 +330,8 @@ interface AppContextType {
 
   // Purchase Bills
   purchases: PurchaseBill[];
-  addPurchaseBill: (bill: Omit<PurchaseBill, 'id'>, paymentMethod: PaymentMethod, idempotencyKey: string) => Promise<boolean>;
-  cancelPurchaseBill: (id: string, input: { idempotencyKey: string; reason: string; paymentGroupDecisions: Array<{ paymentGroupId: string | null; paymentId: string | null; wasTransferred: boolean }>; refundNow: Array<{ originalPaymentId: string; amount: number; method: 'CASH' | 'UPI' | 'BANK' | 'OTHER'; reference?: string }>; refundPending: Array<{ originalPaymentId: string; amount: number }>; refundDate?: string }) => Promise<boolean>;
+  addPurchaseBill: (bill: Omit<PurchaseBill, 'id'>, paymentMethod: SupplierPaymentMethod, idempotencyKey: string) => Promise<boolean>;
+  cancelPurchaseBill: (id: string, input: { idempotencyKey: string; reason: string; paymentGroupDecisions: SupplierPaymentGroupDecision[]; refundNow: Array<{ originalPaymentId: string; amount: number; method: 'CASH' | 'UPI' | 'BANK' | 'OTHER'; reference?: string }>; refundPending: Array<{ originalPaymentId: string; amount: number }>; refundDate?: string }) => Promise<boolean>;
   settleSupplierRefund: (id: string, input: { idempotencyKey: string; settledAt?: string; refunds: Array<{ originalPaymentId: string; amount: number; method: 'CASH' | 'UPI' | 'BANK' | 'OTHER'; reference?: string }> }) => Promise<boolean>;
 
   // Party Ledger
@@ -269,6 +345,7 @@ interface AppContextType {
   updateSupplier: (id: string, updates: Partial<SupplierPayload>) => Promise<void>;
   deactivateSupplier: (id: string) => Promise<void>;
   supplierLedger: PartyLedgerEntry[];
+  refreshSupplierFinancials: (supplierId: string) => Promise<boolean>;
   recordSupplierPayment: (invoiceNumber: string, partyName: string, amount: number, paymentDate: string, paymentMode: string, purchaseId: string, outstandingBalance: number, invoiceDate?: string) => Promise<boolean>;
 
   // Quick Action Modals
@@ -301,6 +378,7 @@ interface AppContextType {
 const AppContext = createContext<AppContextType | undefined>(undefined);
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const supplierPaymentRequestKeys = useRef(new Map<string, string>());
   const [authSession, setAuthSession] = useState<AuthSession | null>(loadAuthSession);
 
   useEffect(() => {
@@ -450,64 +528,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     Promise.all(suppliers.map((supplier) => getSupplierLedgerReport(token, supplier.id)))
       .then((ledgers: any[]) => {
         if (cancelled) return;
-        const purchaseRows: PurchaseBill[] = [];
-        const ledgerRows: PartyLedgerEntry[] = [];
-        ledgers.forEach((ledger) => {
-          (ledger.purchases || []).forEach((purchase: any) => {
-            const invoiceNumber = purchase.supplierInvoiceNumber || purchase.purchaseNumber;
-            const amountPaid = Number(purchase.paid) || 0;
-            const totalAmount = Number(purchase.total) || 0;
-            const creditApplied = Number(purchase.creditApplied) || 0;
-            purchaseRows.push({
-              id: purchase.id,
-              status: purchase.status === 'CANCELLED' ? 'CANCELLED' : Number(purchase.outstanding) > 0 ? (amountPaid + creditApplied > 0 ? 'PARTIALLY_PAID' : 'UNPAID') : 'PAID',
-              invoiceNumber,
-              partyName: ledger.supplier?.name || '',
-              invoiceDate: String(purchase.date || '').slice(0, 10),
-              items: (purchase.items || []).map((item: any) => ({
-                id: item.id,
-                productId: item.productId || undefined,
-                name: item.productName || 'Product',
-                unit: item.unitName || '',
-                quantity: Number(item.quantity) || 0,
-                sellingPrice: 0,
-                purchaseRate: Number(item.purchaseRate) || 0,
-                mrp: null,
-                totalAmount: Number(item.lineTotal) || 0,
-              })),
-              subtotal: totalAmount,
-              taxShipping: 0,
-              totalAmount,
-              amountPaid,
-              supplierCreditApplied: creditApplied,
-              outstandingBalance: Number(purchase.outstanding) || 0,
-              cancellation: purchase.cancellation ? {
-                reason: purchase.cancellation.reason,
-                cancelledAt: purchase.cancellation.cancelledAt,
-                refund: purchase.cancellation.refund ? {
-                  amount: Number(purchase.cancellation.refund.amount) || 0,
-                  settled: Number(purchase.cancellation.refund.settled) || 0,
-                  pending: Number(purchase.cancellation.refund.pending) || 0,
-                  status: purchase.cancellation.refund.status,
-                } : undefined,
-              } : undefined,
-            });
-            (purchase.payments || []).forEach((payment: any) => ledgerRows.push({
-              id: payment.id,
-              partyName: ledger.supplier?.name || '',
-              invoiceNumber,
-              invoiceDate: String(purchase.date || '').slice(0, 10),
-              billAmount: 0,
-              paymentDate: String(payment.date || '').slice(0, 10),
-              amountPaid: Number(payment.amount) || 0,
-              outstandingBalance: Number(purchase.outstanding) || 0,
-              transactionType: 'PAYMENTS',
-              paymentMode: toPaymentMethodLabel(payment.method) || payment.method,
-              partyType: 'supplier',
-            }));
-          });
-        });
-        purchaseRows.sort((a, b) => b.invoiceDate.localeCompare(a.invoiceDate));
+        const { purchaseRows, ledgerRows } = mapSupplierLedgerReports(ledgers);
         setPurchases(purchaseRows);
         setSupplierLedger(ledgerRows);
       })
@@ -1287,9 +1308,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   // Purchase Bill Actions
+  const refreshSupplierFinancials = async (supplierId: string): Promise<boolean> => {
+    if (!authSession?.token) return false;
+    try {
+      const report = await getSupplierLedgerReport(authSession.token, supplierId);
+      const { purchaseRows, ledgerRows } = mapSupplierLedgerReports([report]);
+      setPurchases((previous) => [...previous.filter((purchase) => purchase.supplierId !== supplierId), ...purchaseRows]);
+      setSupplierLedger((previous) => [...previous.filter((entry) => entry.supplierId !== supplierId), ...ledgerRows]);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
   const addPurchaseBill = async (
     billData: Omit<PurchaseBill, 'id'>,
-    paymentMethod: PaymentMethod,
+    paymentMethod: SupplierPaymentMethod,
     idempotencyKey: string,
   ): Promise<boolean> => {
     if (!authSession) {
@@ -1320,6 +1354,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       idempotencyKey,
       supplierId: supplier.id,
       supplierInvoiceNumber: billData.invoiceNumber,
+      purchaseDate: billData.invoiceDate,
       discountAmount: 0,
       items: items.map((item) => ({
         productId: item.productId!,
@@ -1330,45 +1365,53 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       })),
     };
 
+    const enteredPayment = Math.max(0, Number(billData.amountPaid) || 0);
+    if (enteredPayment > Number(billData.totalAmount) + 0.000001) {
+      showToast('The initial payment cannot exceed the purchase total.', 'error');
+      return false;
+    }
+
     let apiPurchase;
     try {
-      apiPurchase = await createPurchaseRequest(authSession.token, payload);
+      apiPurchase = await createPurchaseRequest(authSession.token, {
+        ...payload,
+        ...(enteredPayment > 0 ? {
+          initialPayment: {
+            amount: enteredPayment,
+            method: paymentMethod,
+            notes: billData.remarks?.trim() || undefined,
+          },
+        } : {}),
+      });
     } catch (error) {
       showToast(error instanceof Error ? error.message : 'The purchase could not be saved.', 'error');
       return false;
     }
 
     const totalAmount = Number(apiPurchase.totalAmount);
-    let amountPaid = 0;
-    let paymentError: string | undefined;
-    const creditApplied = Math.min(totalAmount, Math.max(0, Number(apiPurchase.creditApplied) || 0));
-    const amountDueAfterCredit = Math.max(0, totalAmount - creditApplied);
-    const requestedPayment = Math.max(0, Math.min(billData.amountPaid || 0, amountDueAfterCredit));
-
-    if (requestedPayment > 0) {
-      try {
-        await createSupplierPaymentRequest(authSession.token, {
-          supplierId: supplier.id,
-          purchaseId: apiPurchase.id,
-          amount: requestedPayment,
-          method: paymentMethod,
-          notes: billData.remarks?.trim() || undefined,
-        });
-        amountPaid = requestedPayment;
-      } catch (error) {
-        paymentError = error instanceof Error ? error.message : 'The supplier payment could not be recorded.';
-      }
-    }
+    const amountPaid = Number(apiPurchase.paid) || 0;
+    const creditApplied = Number(apiPurchase.creditApplied) || 0;
+    const outstandingBalance = Number(apiPurchase.outstanding);
+    const payments = (apiPurchase.payments || []).map((payment) => ({
+      id: payment.id,
+      paymentGroupId: payment.paymentGroupId ?? null,
+      amount: Number(payment.amount) || 0,
+      method: payment.method,
+      date: payment.paymentDate,
+      receiptNumber: payment.receiptNumber ?? null,
+    }));
 
     const newPurchase: PurchaseBill = {
       ...billData,
       id: apiPurchase.id,
-      status: amountPaid + creditApplied >= totalAmount ? 'PAID' : amountPaid > 0 || creditApplied > 0 ? 'PARTIALLY_PAID' : apiPurchase.status || 'UNPAID',
+      supplierId: supplier.id,
+      status: apiPurchase.paymentStatus || 'UNPAID',
       totalAmount,
       subtotal: totalAmount,
       amountPaid,
       supplierCreditApplied: creditApplied,
-      outstandingBalance: Math.max(0, totalAmount - creditApplied - amountPaid),
+      outstandingBalance: Number.isFinite(outstandingBalance) ? outstandingBalance : Math.max(0, totalAmount - creditApplied - amountPaid),
+      payments,
       items: items.map((item) => ({ ...item, totalAmount: item.quantity * item.purchaseRate })),
     };
     setPurchases((prev) => [newPurchase, ...prev]);
@@ -1404,45 +1447,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }));
     }
 
-    setSupplierLedger((prev) => [
-      ...(amountPaid > 0 ? [{
-        id: `supplier-payment-${apiPurchase.id}`,
-        partyName: newPurchase.partyName,
-        invoiceNumber: newPurchase.invoiceNumber,
-        invoiceDate: newPurchase.invoiceDate,
-        billAmount: 0,
-        paymentDate: newPurchase.invoiceDate,
-        amountPaid,
-        outstandingBalance: newPurchase.outstandingBalance || 0,
-        transactionType: 'PAYMENTS' as const,
-        paymentMode: toPaymentMethodLabel(paymentMethod),
-        partyType: 'supplier' as const,
-      }] : []),
-      {
-        id: `supplier-invoice-${apiPurchase.id}`,
-        partyName: newPurchase.partyName,
-        invoiceNumber: newPurchase.invoiceNumber,
-        invoiceDate: newPurchase.invoiceDate,
-        billAmount: totalAmount,
-        paymentDate: amountPaid > 0 ? newPurchase.invoiceDate : '-',
-        amountPaid,
-        outstandingBalance: newPurchase.outstandingBalance || 0,
-        transactionType: 'INVOICES' as const,
-        partyType: 'supplier' as const,
-      },
-      ...prev,
-    ]);
-
-    const creditNotice = creditApplied > 0 ? ` Supplier credit ${formatCurrency(creditApplied)} applied.` : '';
-    if (paymentError) {
-      showToast(`Purchase saved and stock updated${creditNotice} but the payment was not recorded: ${paymentError}`, 'error');
-    } else {
-      showToast(`Purchase invoice ${newPurchase.invoiceNumber} saved. Stock updated${amountPaid > 0 ? ' and payment recorded' : ''}.${creditNotice}`);
-    }
+    const refreshed = await refreshSupplierFinancials(supplier.id);
+    showToast(`Purchase invoice ${newPurchase.invoiceNumber} saved${amountPaid > 0 ? ' with its initial payment' : ''}.${!refreshed ? ' The supplier ledger could not refresh; reload it to see any credit reallocations.' : ''}`);
     return true;
   };
 
-  const cancelPurchaseBill = async (id: string, input: { idempotencyKey: string; reason: string; paymentGroupDecisions: Array<{ paymentGroupId: string | null; paymentId: string | null; wasTransferred: boolean }>; refundNow: Array<{ originalPaymentId: string; amount: number; method: 'CASH' | 'UPI' | 'BANK' | 'OTHER'; reference?: string }>; refundPending: Array<{ originalPaymentId: string; amount: number }>; refundDate?: string }): Promise<boolean> => {
+  const cancelPurchaseBill = async (id: string, input: { idempotencyKey: string; reason: string; paymentGroupDecisions: SupplierPaymentGroupDecision[]; refundNow: Array<{ originalPaymentId: string; amount: number; method: 'CASH' | 'UPI' | 'BANK' | 'OTHER'; reference?: string }>; refundPending: Array<{ originalPaymentId: string; amount: number }>; refundDate?: string }): Promise<boolean> => {
     if (!authSession) {
       showToast('Sign in before cancelling a purchase.', 'error');
       return false;
@@ -1464,6 +1474,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const cancellation = result.cancellation ? {
       reason: result.cancellation.reason,
       cancelledAt: result.cancellation.cancelledAt,
+      cancellationMode: result.cancellation.cancellationMode,
       refund: refund ? {
         amount: Number(refund.amount) || 0,
         settled: Number(refund.settled) || 0,
@@ -1472,17 +1483,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       } : undefined,
     } : undefined;
     setPurchases((previous) => previous.map((entry) => entry.id === id ? { ...entry, status: 'CANCELLED', outstandingBalance: 0, cancellation } : entry));
-    setSupplierLedger((previous) => previous.map((entry) => entry.invoiceNumber === purchase.invoiceNumber ? { ...entry, outstandingBalance: 0 } : entry));
     try {
       const refreshedProducts = await getProducts(authSession.token);
       setProducts(refreshedProducts.map(mapProduct));
     } catch {
-      setProducts((previous) => previous.map((product) => {
-        const reversedQty = purchase.items.filter((item) => item.productId === product.id).reduce((sum, item) => sum + item.quantity, 0);
-        return reversedQty ? { ...product, quantity: Math.max(0, product.quantity - reversedQty) } : product;
-      }));
+      // A ledger-only cancellation does not change product stock, so retain the current product data.
     }
-    showToast(`Purchase invoice ${purchase.invoiceNumber} cancelled. Stock and payment history were recorded.`);
+    const supplierId = purchase.supplierId || suppliers.find((entry) => entry.name === purchase.partyName)?.id;
+    const refreshedLedger = supplierId ? await refreshSupplierFinancials(supplierId) : false;
+    showToast(`Purchase invoice ${purchase.invoiceNumber} cancelled from the supplier ledger. Product stock and sales remain unchanged.${!refreshedLedger ? ' Supplier balances may need a refresh.' : ''}`);
     return true;
   };
 
@@ -1517,52 +1526,35 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       showToast('The supplier for this invoice is not available.', 'error');
       return false;
     }
-    const methodMap: Record<string, PaymentMethod> = {
-      Cash: 'CASH',
-      UPI: 'UPI',
-      'Bank transfer': 'BANK_TRANSFER',
-      Cheque: 'CHEQUE',
-    };
-    const normalizedPaymentMethod = methodMap[paymentMode] || 'CASH';
+    const methodMap: Record<string, SupplierPaymentMethod> = { Cash: 'CASH', CASH: 'CASH', UPI: 'UPI' };
+    const normalizedPaymentMethod = methodMap[paymentMode];
+    if (!normalizedPaymentMethod) {
+      showToast('Choose Cash or UPI for supplier payments.', 'error');
+      return false;
+    }
+    const supplierId = supplier.id;
+    const requestSignature = JSON.stringify({ supplierId, purchaseId, amount, paymentDate, method: normalizedPaymentMethod });
+    let idempotencyKey = supplierPaymentRequestKeys.current.get(requestSignature);
+    if (!idempotencyKey) {
+      idempotencyKey = crypto.randomUUID();
+      supplierPaymentRequestKeys.current.set(requestSignature, idempotencyKey);
+    }
     try {
       await createSupplierPaymentRequest(authSession.token, {
+        idempotencyKey,
         supplierId: supplier.id,
         purchaseId,
         amount,
         method: normalizedPaymentMethod,
+        paymentDate,
       });
     } catch (error) {
       showToast(error instanceof Error ? error.message : 'The supplier payment could not be saved.', 'error');
       return false;
     }
-    const outstanding = due - amount;
-    setPurchases((prev) => prev.map((entry) => entry.id === purchaseId ? {
-      ...entry,
-      status: outstanding === 0 ? 'PAID' : 'PARTIALLY_PAID',
-      amountPaid: (entry.amountPaid || 0) + amount,
-      outstandingBalance: outstanding,
-    } : entry));
-    setSupplierLedger((prev) => prev.map((entry) => entry.invoiceNumber === invoiceNumber && entry.transactionType === 'INVOICES' ? {
-      ...entry,
-      paymentDate,
-      amountPaid: entry.amountPaid + amount,
-      outstandingBalance: outstanding,
-      paymentMode: toPaymentMethodLabel(normalizedPaymentMethod),
-    } : entry));
-    setSupplierLedger((prev) => [{
-      id: `supplier-payment-${Date.now()}`,
-      partyName,
-      invoiceNumber,
-      invoiceDate: purchase?.invoiceDate || invoiceDate || paymentDate,
-      billAmount: 0,
-      paymentDate,
-      amountPaid: amount,
-      outstandingBalance: outstanding,
-      transactionType: 'PAYMENTS',
-      paymentMode: toPaymentMethodLabel(normalizedPaymentMethod),
-      partyType: 'supplier',
-    }, ...prev]);
-    showToast(`Supplier payment of ${formatCurrency(amount)} recorded for ${invoiceNumber}.`);
+    supplierPaymentRequestKeys.current.delete(requestSignature);
+    const refreshedLedger = await refreshSupplierFinancials(supplier.id);
+    showToast(`Supplier payment of ${formatCurrency(amount)} recorded for ${invoiceNumber}.${!refreshedLedger ? ' Supplier balances may need a refresh.' : ''}`);
     return true;
   };
 
@@ -1627,6 +1619,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         updateSupplier,
         deactivateSupplier,
         supplierLedger,
+        refreshSupplierFinancials,
         recordSupplierPayment,
         quickCollectTarget,
         setQuickCollectTarget,

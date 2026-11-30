@@ -3,7 +3,7 @@ import { motion } from "motion/react";
 import { useApp } from "../context/AppContext";
 import { PurchaseLineItem } from "../types";
 import { formatCurrency } from "../utils/currency";
-import { getSupplierLedgerReport, PaymentMethod } from "../services/api";
+import { getSupplierLedgerReport, SupplierPaymentMethod } from "../services/api";
 import { UnitEditorModal } from "../components/UnitEditorModal";
 import { NumericTextInput } from "../components/ui/NumericTextInput";
 import { isUnitQuantityInputValid, isUnitQuantityValid } from "../utils/unitQuantity";
@@ -39,7 +39,7 @@ export const PurchaseBillEntryView: React.FC = () => {
   const [supplierCreditLoading, setSupplierCreditLoading] = useState(false);
   const [supplierCreditError, setSupplierCreditError] = useState("");
   const [supplierCreditRefresh, setSupplierCreditRefresh] = useState(0);
-  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("CASH");
+  const [paymentMethod, setPaymentMethod] = useState<SupplierPaymentMethod>("CASH");
   const [saving, setSaving] = useState(false);
   const purchaseRequestKey = useRef(crypto.randomUUID());
   const [activeTab, setActiveTab] = useState<"new" | "history">("new");
@@ -141,11 +141,11 @@ export const PurchaseBillEntryView: React.FC = () => {
   const supplierCreditReady = Boolean(selectedSupplier && supplierCreditInfo?.supplierId === selectedSupplier.id && !supplierCreditLoading && !supplierCreditError);
   const supplierCreditAvailable = supplierCreditReady ? supplierCreditInfo?.available || 0 : 0;
   const supplierCreditRemainingAfterOlderBills = Math.max(0, supplierCreditAvailable - (supplierCreditInfo?.existingOutstanding || 0));
-  const supplierCreditApplied = Math.min(totalAmount, supplierCreditRemainingAfterOlderBills);
-  const dueAfterSupplierCredit = Math.max(0, totalAmount - supplierCreditApplied);
   const enteredAmountPaid = Number(amountPaid);
-  const paymentExceedsTotal = amountPaid !== "" && Number.isFinite(enteredAmountPaid) && enteredAmountPaid > dueAfterSupplierCredit;
-  const paid = Math.min(dueAfterSupplierCredit, Math.max(0, Number(amountPaid) || 0));
+  const paymentExceedsTotal = amountPaid !== "" && Number.isFinite(enteredAmountPaid) && enteredAmountPaid > totalAmount;
+  const paid = Number.isFinite(enteredAmountPaid) ? Math.max(0, enteredAmountPaid) : 0;
+  const supplierCreditApplied = Math.min(Math.max(0, totalAmount - paid), supplierCreditRemainingAfterOlderBills);
+  const dueAfterSupplierCredit = Math.max(0, totalAmount - paid - supplierCreditApplied);
 
   const updateProduct = (id: string, productId: string) => {
     const product = products.find((p) => p.id === productId);
@@ -319,7 +319,7 @@ export const PurchaseBillEntryView: React.FC = () => {
       return;
     }
     if (paymentExceedsTotal) {
-      showToast(`Amount paid is greater than the remaining bill after supplier credit (${formatCurrency(dueAfterSupplierCredit)}). Reduce it before saving.`, "error");
+      showToast(`Initial payment cannot exceed the purchase total (${formatCurrency(totalAmount)}). Reduce it before saving.`, "error");
       return;
     }
     const invalidPurchaseRateDraft = items.some((item) => {
@@ -560,10 +560,10 @@ export const PurchaseBillEntryView: React.FC = () => {
               <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
                 <label className="flex flex-col gap-1.5 text-sm font-semibold text-[#77736d]">Amount paid now
                   <input type="text" inputMode="decimal" value={amountPaid} placeholder="Leave blank if unpaid" aria-invalid={paymentExceedsTotal} aria-describedby={paymentExceedsTotal ? "purchase-payment-error" : undefined} onPaste={blockInvalidPricePaste} onChange={(event) => updateDecimalPrice(event.target.value, setAmountPaid)} className={`h-11 rounded-lg border bg-[#f8f7f4] px-3 text-[#272727] outline-none transition focus:bg-white focus:ring-2 ${paymentExceedsTotal ? "border-red-500 focus:border-red-500 focus:ring-red-100" : "border-[#e8e4dd] focus:border-[#c58a00] focus:ring-[#f5e7c3]"}`} />
-                  {paymentExceedsTotal && <span id="purchase-payment-error" role="alert" className="text-xs font-medium text-red-600">Amount paid ({formatCurrency(enteredAmountPaid)}) is greater than the amount due after supplier credit ({formatCurrency(dueAfterSupplierCredit)}).</span>}
+                  {paymentExceedsTotal && <span id="purchase-payment-error" role="alert" className="text-xs font-medium text-red-600">Amount paid ({formatCurrency(enteredAmountPaid)}) is greater than the purchase total ({formatCurrency(totalAmount)}).</span>}
                 </label>
                 <label className="flex flex-col gap-1.5 text-sm font-semibold text-[#77736d]">Payment method
-                  <select value={paymentMethod} onChange={(e) => setPaymentMethod(e.target.value as PaymentMethod)} className="h-11 rounded-lg border border-[#e8e4dd] bg-[#f8f7f4] px-3 text-[#272727] outline-none transition focus:border-[#c58a00] focus:bg-white focus:ring-2 focus:ring-[#f5e7c3]"><option value="CASH">Cash</option><option value="UPI">UPI</option><option value="BANK_TRANSFER">Bank transfer</option><option value="CHEQUE">Cheque</option></select>
+                  <select value={paymentMethod} onChange={(e) => setPaymentMethod(e.target.value as SupplierPaymentMethod)} className="h-11 rounded-lg border border-[#e8e4dd] bg-[#f8f7f4] px-3 text-[#272727] outline-none transition focus:border-[#c58a00] focus:bg-white focus:ring-2 focus:ring-[#f5e7c3]"><option value="CASH">Cash</option><option value="UPI">UPI</option></select>
                 </label>
                 <label className="flex flex-col gap-1.5 text-sm font-semibold text-[#77736d] md:col-span-2">Notes (optional)
                   <input value={remarks} onChange={(e) => setRemarks(e.target.value)} className="h-11 rounded-lg border border-[#e8e4dd] bg-[#f8f7f4] px-3 text-[#272727] outline-none transition focus:border-[#c58a00] focus:bg-white focus:ring-2 focus:ring-[#f5e7c3]" placeholder="Supplier note" />
@@ -579,7 +579,7 @@ export const PurchaseBillEntryView: React.FC = () => {
               <div className="flex justify-between py-1 text-sm text-[#514a3d]"><span>Invoice total</span><strong className="text-[#272727]">{formatCurrency(totalAmount)}</strong></div>
               {supplierCreditApplied > 0 && <div className="flex justify-between py-1 text-sm text-[#4c6b45]"><span>Supplier credit applied</span><strong>{formatCurrency(supplierCreditApplied)}</strong></div>}
               <div className="flex justify-between py-1 text-sm text-[#514a3d]"><span>Amount paid</span><strong className="text-[#272727]">{formatCurrency(paid)}</strong></div>
-              <div className="mt-2 flex justify-between border-t border-[#eadfc4] py-3 text-base font-bold"><span className="text-[#9c6a00]">Balance due</span><strong className="text-[#9c6a00]">{formatCurrency(Math.max(0, dueAfterSupplierCredit - paid))}</strong></div>
+              <div className="mt-2 flex justify-between border-t border-[#eadfc4] py-3 text-base font-bold"><span className="text-[#9c6a00]">Balance due</span><strong className="text-[#9c6a00]">{formatCurrency(dueAfterSupplierCredit)}</strong></div>
               <button type="submit" disabled={saving || paymentExceedsTotal || !supplierCreditReady} className="mt-auto flex h-12 w-full items-center justify-center gap-2 rounded-lg bg-[#ffe078] px-5 font-bold text-[#332711] shadow-sm transition hover:bg-[#ffd64d] focus:outline-none focus:ring-2 focus:ring-[#e8c64e] disabled:cursor-not-allowed disabled:opacity-60"><span className="material-symbols-outlined">save</span>{saving ? "Saving purchase…" : "Save purchase"}</button>
             </section>
           </div>

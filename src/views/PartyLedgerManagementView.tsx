@@ -1,14 +1,14 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { AlertTriangle, Building2, CircleAlert, CreditCard, FileText, Info, LoaderCircle, LockKeyhole, MoreHorizontal, PackageX, Pencil, Plus, Printer, ShoppingCart, Wallet, X } from 'lucide-react';
+import { AlertTriangle, Building2, CircleAlert, CreditCard, FileText, Info, LoaderCircle, LockKeyhole, MoreHorizontal, Pencil, Plus, Printer, Wallet, X } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { createSupplierPaymentRequest, getSupplierLedgerReport } from '../services/api';
+import { createSupplierPaymentRequest, getSupplierLedgerReport, type SupplierPaymentGroupDecision, type SupplierPaymentGroupDecisionIdentity } from '../services/api';
 import { NumericTextInput } from '../components/ui/NumericTextInput';
 import LoaderOne from '../components/ui/loader-one';
 import { formatCurrency } from '../utils/currency';
 import { DEFAULT_PAGE_SIZE, getPageRecords, getPaginationRange, PaginationControls } from '../components/PaginationControls';
 
-type PurchaseCancellationRestrictionCode = 'PURCHASE_STATUS_NOT_POSTED' | 'ORIGINAL_BATCH_UNAVAILABLE' | 'BATCH_INACTIVE' | 'STOCK_QUANTITY_CHANGED' | 'SALES_HISTORY_EXISTS' | 'STOCK_MOVEMENT_HISTORY_EXISTS';
+type PurchaseCancellationRestrictionCode = 'PURCHASE_STATUS_NOT_POSTED' | 'ORIGINAL_BATCH_UNAVAILABLE';
 type PurchaseCancellationBlocker = {
   code?: PurchaseCancellationRestrictionCode;
   purchaseItemId: string | null;
@@ -38,6 +38,7 @@ type SupplierLedgerPurchase = {
   cancellation?: {
     reason: string;
     cancelledAt: string;
+    cancellationMode?: 'LEDGER_ONLY' | null;
     cancelledBy?: { id: string; name: string } | null;
     refund?: {
       id?: string;
@@ -72,8 +73,7 @@ type SupplierLedgerPurchase = {
 
 type CancellationPaymentGroup = {
   key: string;
-  paymentGroupId: string | null;
-  paymentId: string | null;
+  identity: SupplierPaymentGroupDecisionIdentity;
   allocations: Array<{ purchase: SupplierLedgerPurchase; payment: SupplierLedgerPurchase['payments'][number] }>;
   wasPreviouslyDecided?: boolean;
 };
@@ -88,6 +88,7 @@ const localToday = () => {
   const today = new Date();
   return new Date(today.getTime() - today.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
 };
+const isUuid = (value: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
 const purchaseCancellationReasons = [
   'Entered by mistake',
   'Duplicate purchase',
@@ -97,10 +98,6 @@ const purchaseCancellationReasons = [
 const cancellationRestrictionMessages: Record<PurchaseCancellationRestrictionCode, { title: string; description: string; icon: typeof CircleAlert }> = {
   PURCHASE_STATUS_NOT_POSTED: { title: 'Purchase status restriction', description: 'The current purchase status does not allow cancellation.', icon: FileText },
   ORIGINAL_BATCH_UNAVAILABLE: { title: 'Original stock unavailable', description: 'The original purchased stock could not be reliably identified.', icon: CircleAlert },
-  BATCH_INACTIVE: { title: 'Original stock inactive', description: 'The original purchased stock is no longer active in inventory.', icon: LockKeyhole },
-  STOCK_QUANTITY_CHANGED: { title: 'Stock no longer fully available', description: 'The full originally purchased quantity is no longer available.', icon: PackageX },
-  SALES_HISTORY_EXISTS: { title: 'Sales activity recorded', description: 'A sales record exists for this stock. Returning it does not remove that history.', icon: ShoppingCart },
-  STOCK_MOVEMENT_HISTORY_EXISTS: { title: 'Stock changes recorded', description: 'Stock changes have been recorded for this purchase.', icon: Info },
 };
 
 const getCancellationRestrictionCode = (blocker: PurchaseCancellationBlocker): PurchaseCancellationRestrictionCode | undefined => {
@@ -108,10 +105,6 @@ const getCancellationRestrictionCode = (blocker: PurchaseCancellationBlocker): P
   const legacyReason = blocker.reason.toLowerCase();
   if (legacyReason.includes('only posted purchases')) return 'PURCHASE_STATUS_NOT_POSTED';
   if (legacyReason.includes('missing') || legacyReason.includes('does not match')) return 'ORIGINAL_BATCH_UNAVAILABLE';
-  if (legacyReason.includes('no longer active')) return 'BATCH_INACTIVE';
-  if (legacyReason.includes('no longer available')) return 'STOCK_QUANTITY_CHANGED';
-  if (legacyReason.includes('sale') || legacyReason.includes('return history')) return 'SALES_HISTORY_EXISTS';
-  if (legacyReason.includes('stock adjustment') || legacyReason.includes('movement history')) return 'STOCK_MOVEMENT_HISTORY_EXISTS';
   return undefined;
 };
 
@@ -209,6 +202,7 @@ export const PartyLedgerManagementView: React.FC = () => {
   const [paymentDate, setPaymentDate] = useState(localToday);
   const [receiptNumber, setReceiptNumber] = useState('');
   const [savingPayment, setSavingPayment] = useState(false);
+  const paymentRequestKey = useRef<{ signature: string; id: string } | null>(null);
   const [purchasePage, setPurchasePage] = useState(1);
   const [cancelTarget, setCancelTarget] = useState<SupplierLedgerPurchase | null>(null);
   const [eligibilityDetailsTarget, setEligibilityDetailsTarget] = useState<SupplierLedgerPurchase | null>(null);
@@ -275,22 +269,29 @@ export const PartyLedgerManagementView: React.FC = () => {
     const allAllocations = (ledger?.purchases || []).flatMap((purchase) => purchase.payments.map((payment) => ({ purchase, payment })));
     const groups = new Map<string, CancellationPaymentGroup>();
     for (const targetPayment of cancelTarget.payments) {
-      const key = targetPayment.paymentGroupId ? `group:${targetPayment.paymentGroupId}` : `payment:${targetPayment.id}`;
+      const hasPaymentGroupId = targetPayment.paymentGroupId != null;
+      const key = hasPaymentGroupId ? `group:${targetPayment.paymentGroupId}` : `payment:${targetPayment.id}`;
       if (groups.has(key)) continue;
-      const allocations = allAllocations.filter(({ payment }) => targetPayment.paymentGroupId
+      const allocations = allAllocations.filter(({ payment }) => hasPaymentGroupId
         ? payment.paymentGroupId === targetPayment.paymentGroupId
         : payment.id === targetPayment.id);
       const decisions = allocations.flatMap(({ payment }) => payment.transferDecisions || []);
       groups.set(key, {
         key,
-        paymentGroupId: targetPayment.paymentGroupId || null,
-        paymentId: targetPayment.paymentGroupId ? null : targetPayment.id,
+        identity: targetPayment.paymentGroupId != null
+          ? { paymentGroupId: targetPayment.paymentGroupId }
+          : { paymentId: targetPayment.id },
         allocations,
         wasPreviouslyDecided: decisions.length ? decisions[decisions.length - 1].wasTransferred : undefined,
       });
     }
     return [...groups.values()];
   })();
+  const cancellationPaymentIdentifiersInvalid = cancellationPaymentGroups.some(({ identity }) =>
+    typeof identity.paymentGroupId === 'string'
+      ? !isUuid(identity.paymentGroupId)
+      : typeof identity.paymentId !== 'string' || !isUuid(identity.paymentId),
+  );
   useEffect(() => { setPurchasePage(1); }, [selectedSupplierId]);
   useEffect(() => { if (purchasePage > purchasePageCount) setPurchasePage(purchasePageCount); }, [purchasePage, purchasePageCount]);
   useEffect(() => {
@@ -396,6 +397,10 @@ export const PartyLedgerManagementView: React.FC = () => {
       showToast('Confirm whether each supplier payment group was actually transferred.', 'error');
       return;
     }
+    if (cancellationPaymentIdentifiersInvalid) {
+      showToast('A supplier payment identifier is missing or invalid. Refresh the ledger before cancelling.', 'error');
+      return;
+    }
     const paid = cancelTarget.payments.reduce((total, payment) => total + Math.max(0, (Number(payment.amount) || 0) - (Number(payment.reversedAmount) || 0)), 0);
     const transferredTargetPayments = cancelTarget.payments.filter((payment) => paymentGroupDecisions[payment.paymentGroupId ? `group:${payment.paymentGroupId}` : `payment:${payment.id}`] === true);
     const refundNow = refundHandlingEnabled ? transferredTargetPayments.flatMap((payment) => {
@@ -425,7 +430,7 @@ export const PartyLedgerManagementView: React.FC = () => {
       const success = await cancelPurchaseBill(purchaseId, {
         idempotencyKey: cancelIdempotencyKey.current,
         reason: cancelReason.trim(),
-        paymentGroupDecisions: cancellationPaymentGroups.map((group) => ({ paymentGroupId: group.paymentGroupId, paymentId: group.paymentId, wasTransferred: paymentGroupDecisions[group.key]! })),
+        paymentGroupDecisions: cancellationPaymentGroups.map((group): SupplierPaymentGroupDecision => ({ ...group.identity, wasTransferred: paymentGroupDecisions[group.key]! })),
         refundNow: refundHandlingEnabled ? refundNow : [],
         refundPending,
         refundDate: cancelRefundDate,
@@ -631,7 +636,19 @@ export const PartyLedgerManagementView: React.FC = () => {
         ...(cashAmount > 0 ? [{ method: 'CASH' as const, amount: cashAmount }] : []),
         ...(upiAmount > 0 ? [{ method: 'UPI' as const, amount: upiAmount }] : []),
       ];
+      const signature = JSON.stringify({
+        supplierId: selectedSupplierId,
+        purchaseId: oldestDuePurchase.id,
+        tenders,
+        paymentDate,
+        receiptNumber: receiptNumber.trim() || undefined,
+      });
+      if (!paymentRequestKey.current || paymentRequestKey.current.signature !== signature) {
+        paymentRequestKey.current = { signature, id: crypto.randomUUID() };
+      }
+      const idempotencyKey = paymentRequestKey.current.id;
       await createSupplierPaymentRequest(authSession.token, {
+        idempotencyKey,
         supplierId: selectedSupplierId,
         purchaseId: oldestDuePurchase.id,
         tenders,
@@ -639,6 +656,7 @@ export const PartyLedgerManagementView: React.FC = () => {
         ...(receiptNumber.trim() ? { receiptNumber: receiptNumber.trim() } : {}),
       });
       await reloadLedger();
+      paymentRequestKey.current = null;
       setPaymentOpen(false);
       setCashPaymentAmount('');
       setUpiPaymentAmount('');
@@ -711,6 +729,7 @@ export const PartyLedgerManagementView: React.FC = () => {
                         <td className="px-3 py-3">
                           {purchase.status === 'CANCELLED' ? <div className="flex min-w-[150px] flex-col items-start gap-1.5">
                             <span className="text-xs font-semibold text-[#625f59]">{purchase.cancellation?.refund?.status === 'NO_REFUND_REQUIRED' ? 'No refund required' : purchase.cancellation?.refund?.status === 'FULLY_REFUNDED' ? 'Fully refunded' : purchase.cancellation?.refund?.status === 'PARTIALLY_REFUNDED' ? `Partially refunded · ${formatCurrency(Number(purchase.cancellation.refund.settled))}` : `Refund pending · ${formatCurrency(Number(purchase.cancellation?.refund?.pending || 0))}`}</span>
+                            <span className="text-[11px] text-[#77736d]">{purchase.cancellation?.cancellationMode === 'LEDGER_ONLY' ? 'Ledger-only · stock unchanged' : 'Cancellation mode not recorded'}</span>
                             {Number(purchase.cancellation?.refund?.pending || 0) > 0 && authSession?.user.role === 'ADMIN' && <button type="button" onClick={() => openRefundSettlement(purchase)} className="rounded-md border border-[#e4d6b7] bg-white px-2.5 py-1 text-xs font-semibold text-[#765000] hover:bg-[#fff8e7]">Record refund</button>}
                             <span className="max-w-[190px] text-[11px] text-[#77736d]">{purchase.cancellation?.reason}</span>
                           </div> : <div className="flex min-w-[155px] flex-col items-start gap-1.5">
@@ -793,11 +812,9 @@ export const PartyLedgerManagementView: React.FC = () => {
             <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4">
               <div className="rounded-xl bg-[#f8f7f4] px-3 py-2.5"><div className="text-xs font-medium text-[#77736d]">Purchase total</div><div className="mt-0.5 text-lg font-bold text-[#272727]">{formatCurrency(Number(cancelTarget.total))}</div></div>
 
-              <section>
-                <div className="mb-2 flex flex-wrap items-center justify-between gap-2"><h3 className="text-sm font-semibold text-[#272727]">Stock to remove</h3><span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${cancelTarget.cancellationEligibility?.eligible ? 'bg-green-50 text-green-800' : 'bg-red-50 text-red-700'}`}>{cancelTarget.cancellationEligibility?.eligible ? 'Stock eligible for cancellation' : 'Stock is not eligible for cancellation'}</span></div>
-                <div className="divide-y divide-[#efede8] rounded-lg border border-[#eee8df]">
-                  {cancelTarget.items.map((item) => <div key={item.id} className="flex items-center justify-between gap-3 px-3 py-2 text-sm"><span className="min-w-0 truncate font-medium text-[#272727]">{item.productName}</span><span className="shrink-0 text-[#68645e]">{item.quantity} {item.unitName || ''}</span></div>)}
-                </div>
+              <section className="rounded-lg border border-[#f0dfb4] bg-[#fff9e9] px-3 py-2.5 text-sm text-[#5f4c22]">
+                <p className="font-semibold">Supplier ledger only</p>
+                <p className="mt-0.5">Product stock and existing sales will remain unchanged. If you enter this purchase again under another supplier, correct any excess stock manually in Products.</p>
               </section>
 
               {cancellationPaymentGroups.length === 0 ? <p className="rounded-lg bg-[#f8f7f4] px-3 py-2 text-sm font-medium text-[#555]">No supplier payment was recorded. No refund or supplier credit will be created.</p> : <section className="space-y-3 border-t border-[#efede8] pt-3">
@@ -855,7 +872,7 @@ export const PartyLedgerManagementView: React.FC = () => {
             </div>
             <div className="flex shrink-0 flex-col-reverse gap-2 border-t border-[#efede8] bg-[#fffdfa] px-5 py-3 sm:flex-row sm:justify-end">
               <button type="button" onClick={() => setCancelTarget(null)} className="h-10 rounded-lg border border-[#e9e3d9] bg-white px-4 text-sm font-semibold text-[#555]">Keep purchase</button>
-              <button type="submit" disabled={!cancelReason.trim() || cancellationRefundInvalid || cancellationPaymentGroups.some((group) => paymentGroupDecisions[group.key] === undefined)} className="inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-red-700 px-4 text-sm font-semibold text-white hover:bg-red-800 disabled:cursor-not-allowed disabled:opacity-55">Confirm cancellation</button>
+              <button type="submit" disabled={!cancelReason.trim() || cancellationRefundInvalid || cancellationPaymentIdentifiersInvalid || cancellationPaymentGroups.some((group) => paymentGroupDecisions[group.key] === undefined)} className="inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-red-700 px-4 text-sm font-semibold text-white hover:bg-red-800 disabled:cursor-not-allowed disabled:opacity-55">Confirm cancellation</button>
             </div>
           </form>
         </div>
@@ -896,7 +913,7 @@ export const PartyLedgerManagementView: React.FC = () => {
                 <button type="button" aria-label="Close" onClick={() => setEligibilityDetailsTarget(null)} className="shrink-0 rounded-lg p-1.5 text-[#77736d] hover:bg-[#f6f5f2] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#c58a00]"><X size={18} /></button>
               </header>
               <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4 sm:p-5">
-                <h3 className="text-sm font-semibold text-[#272727]">Affected products and stock</h3>
+                <h3 className="text-sm font-semibold text-[#272727]">Cancellation restrictions</h3>
                 {blockerGroups.length > 0 ? blockerGroups.map((group) => {
                   const matchingPurchaseItem = eligibilityDetailsTarget.items.find((item) => item.id === group.purchaseItemId);
                   const sameProductItems = group.productId
@@ -907,9 +924,6 @@ export const PartyLedgerManagementView: React.FC = () => {
                   const legacyProductItems = !group.purchaseItemId && group.productId
                     ? eligibilityDetailsTarget.items.filter((item) => item.productId === group.productId)
                     : [];
-                  const received = group.batchReceivedQuantity == null ? null : Number(group.batchReceivedQuantity);
-                  const available = group.currentAvailableQuantity == null ? null : Number(group.currentAvailableQuantity);
-                  const fullyAvailable = received != null && available != null && received === available;
                   return <article key={group.key} className="rounded-lg bg-[#f8f7f4] px-3 py-2.5 sm:px-4">
                     <div className="flex flex-wrap items-start justify-between gap-2"><div className="min-w-0"><h4 className="font-semibold text-[#272727]">{group.productName || 'Purchase status'}{group.purchaseItemId && sameProductItems.length > 1 && <span className="ml-2 text-xs font-medium text-[#77736d]">Purchase line {purchaseLineNumber}</span>}</h4>{group.batchReference && <p className="mt-0.5 text-xs text-[#77736d]">Stock reference: {group.batchReference}</p>}</div>{group.batchStatus && <span className={`rounded-full px-2.5 py-1 text-[11px] font-semibold ${group.batchStatus === 'ACTIVE' ? 'bg-green-50 text-green-800' : 'bg-[#ecebe8] text-[#625f59]'}`}>Stock {cancellationStatusLabel(group.batchStatus)}</span>}</div>
                     {group.purchaseItemId && <div className="mt-2 flex flex-wrap gap-x-5 gap-y-1 text-xs text-[#68645e]"><span>Purchased <strong className="text-[#272727]">{formatQuantity(group.purchasedQuantity, lineUnit)}</strong></span><span>Original stock <strong className="text-[#272727]">{formatQuantity(group.batchReceivedQuantity, lineUnit)}</strong></span><span>Available now <strong className="text-[#272727]">{formatQuantity(group.currentAvailableQuantity, lineUnit)}</strong></span></div>}
@@ -918,10 +932,7 @@ export const PartyLedgerManagementView: React.FC = () => {
                       const code = getCancellationRestrictionCode(restriction);
                       const presentation = (code && cancellationRestrictionMessages[code]) || { title: 'Cancellation details unavailable', description: 'The current inventory records do not provide a clear reason.', icon: Info };
                       const RestrictionIcon = presentation.icon;
-                      const description = code === 'STOCK_QUANTITY_CHANGED' && received != null && available != null
-                        ? `${formatQuantity(String(available), lineUnit)} of ${formatQuantity(String(received), lineUnit)} is currently available in the original stock.`
-                        : presentation.description;
-                      return <li key={`${code || restriction.reason}-${index}`} className="flex items-start gap-2.5 text-sm leading-snug text-[#49463f]"><RestrictionIcon size={15} className="mt-0.5 shrink-0 text-[#8b6500]" aria-hidden="true" /><span><strong className="font-semibold text-[#34312c]">{presentation.title}</strong><span className="ml-1.5 text-[#68645e]">{description}</span></span></li>;
+                      return <li key={`${code || restriction.reason}-${index}`} className="flex items-start gap-2.5 text-sm leading-snug text-[#49463f]"><RestrictionIcon size={15} className="mt-0.5 shrink-0 text-[#8b6500]" aria-hidden="true" /><span><strong className="font-semibold text-[#34312c]">{presentation.title}</strong><span className="ml-1.5 text-[#68645e]">{presentation.description}</span></span></li>;
                     })}</ul>
                   </article>;
                 }) : eligibility.reasons.length > 0 ? <ul className="space-y-2 rounded-xl border border-[#eee8df] bg-[#fffdfa] p-3">{eligibility.reasons.map((reason, index) => <li key={`${reason}-${index}`} className="flex items-start gap-2 text-sm text-[#49463f]"><CircleAlert size={14} className="mt-0.5 shrink-0 text-[#9a6c00]" aria-hidden="true" /><span>{reason}</span></li>)}</ul> : <p className="rounded-xl border border-[#eee8df] bg-[#fffdfa] p-3 text-sm text-[#68645e]">The available inventory details are not sufficient to determine the restriction.</p>}

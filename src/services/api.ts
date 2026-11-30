@@ -462,7 +462,13 @@ export interface CreatePurchasePayload {
   idempotencyKey: string;
   supplierId: string;
   supplierInvoiceNumber: string;
+  purchaseDate?: string;
   discountAmount: number;
+  initialPayment?: {
+    amount: number;
+    method: SupplierPaymentMethod;
+    notes?: string;
+  };
   items: Array<{
     productId: string;
     quantity: number;
@@ -478,8 +484,19 @@ export interface ApiPurchase {
   supplierInvoiceNumber: string;
   totalAmount: string | number;
   creditApplied?: string | number;
+  paid?: string | number;
+  outstanding?: string | number;
+  paymentStatus?: 'PAID' | 'PARTIALLY_PAID' | 'UNPAID';
   discountAmount?: string | number;
   status?: string;
+  payments?: Array<{
+    id: string;
+    paymentGroupId?: string | null;
+    amount: string | number;
+    method: string;
+    paymentDate: string;
+    receiptNumber?: string | null;
+  }>;
   items?: Array<{
     id: string;
     productId: string;
@@ -509,6 +526,7 @@ export interface ApiPurchaseCancellation {
   cancellation?: {
     reason: string;
     cancelledAt: string;
+    cancellationMode: 'LEDGER_ONLY' | null;
     refund?: {
       id: string;
       amount: string | number;
@@ -526,7 +544,16 @@ export interface SupplierRefundLinePayload {
   reference?: string;
 }
 
+export type SupplierPaymentGroupDecisionIdentity =
+  | { paymentGroupId: string; paymentId?: never }
+  | { paymentId: string; paymentGroupId?: never };
+
+export type SupplierPaymentGroupDecision = SupplierPaymentGroupDecisionIdentity & {
+  wasTransferred: boolean;
+};
+
 export type PaymentMethod = 'CASH' | 'UPI' | 'BANK_TRANSFER' | 'CHEQUE';
+export type SupplierPaymentMethod = 'CASH' | 'UPI';
 export type CustomerTenderMethod = 'CASH' | 'UPI' | 'COUPON' | 'STORE_CREDIT';
 
 export interface CustomerPaymentPayload {
@@ -605,6 +632,7 @@ export interface PurchaseReportEvent {
   cancellationAmount: string;
   netAmount: string;
   status: string;
+  cancellationMode?: 'LEDGER_ONLY' | null;
 }
 
 export interface PurchaseReportResponse {
@@ -616,6 +644,16 @@ export interface PurchaseReportResponse {
   cancellationCount: number;
   cancellationTotal: string | number;
   netTotal: string | number;
+  cancellations?: Array<{
+    id: string;
+    date: string;
+    cancellationMode: 'LEDGER_ONLY' | null;
+    purchaseId: string;
+    purchaseNumber: string;
+    supplierName: string;
+    amount: string;
+    reason: string;
+  }>;
   events: PurchaseReportEvent[];
 }
 
@@ -821,7 +859,7 @@ export const createPurchaseRequest = (token: string, payload: CreatePurchasePayl
 export const cancelPurchaseRequest = (
   token: string,
   purchaseId: string,
-  payload: { idempotencyKey: string; reason: string; paymentGroupDecisions: Array<{ paymentGroupId: string | null; paymentId: string | null; wasTransferred: boolean }>; refundNow: SupplierRefundLinePayload[]; refundPending: Array<{ originalPaymentId: string; amount: number }>; refundDate?: string },
+  payload: { idempotencyKey: string; reason: string; paymentGroupDecisions: SupplierPaymentGroupDecision[]; refundNow: SupplierRefundLinePayload[]; refundPending: Array<{ originalPaymentId: string; amount: number }>; refundDate?: string },
 ) => apiRequest<ApiPurchaseCancellation>(
   `/purchases/${encodeURIComponent(purchaseId)}/cancel`,
   { method: 'POST', body: JSON.stringify(payload) },
@@ -841,13 +879,14 @@ export const settleSupplierRefundRequest = (
 export const createSupplierPaymentRequest = (
   token: string,
   payload: {
+    idempotencyKey: string;
     supplierId: string;
     purchaseId: string;
     paymentDate?: string;
     notes?: string;
     receiptNumber?: string;
     amount?: number;
-    method?: PaymentMethod;
+    method?: SupplierPaymentMethod;
     tenders?: Array<{ method: 'CASH' | 'UPI'; amount: number }>;
   },
 ) => apiRequest('/supplier-payments', { method: 'POST', body: JSON.stringify(payload) }, token);

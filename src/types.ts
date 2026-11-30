@@ -172,6 +172,7 @@ export interface PurchaseLineItem {
 
 export interface PurchaseBill {
   id: string;
+  supplierId?: string;
   status?: string;
   invoiceNumber: string;
   partyName: string;
@@ -184,9 +185,18 @@ export interface PurchaseBill {
   amountPaid?: number;
   supplierCreditApplied?: number;
   outstandingBalance?: number;
+  payments?: Array<{
+    id: string;
+    paymentGroupId?: string | null;
+    amount: number;
+    method: string;
+    date: string;
+    receiptNumber?: string | null;
+  }>;
   cancellation?: {
     reason: string;
     cancelledAt: string;
+    cancellationMode?: 'LEDGER_ONLY' | null;
     refund?: {
       amount: number;
       settled: number;
@@ -198,6 +208,7 @@ export interface PurchaseBill {
 
 export interface PartyLedgerEntry {
   id: string;
+  supplierId?: string;
   partyName: string;
   invoiceNumber: string;
   invoiceDate: string;
