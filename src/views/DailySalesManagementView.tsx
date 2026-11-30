@@ -40,6 +40,15 @@ type TransactionHistoryEntry = {
   refundedAmount?: number;
   settlementStatus: string;
   staff?: string | null;
+  returnedProducts?: Array<{
+    productName: string;
+    quantity: number;
+    displayQuantity: number | null;
+    displayUnitName?: string | null;
+    displayUnitSymbol?: string | null;
+    unitName: string;
+    unitSymbol?: string | null;
+  }>;
   details: TransactionHistoryDetail[];
 };
 type ReturnSaleLine = {
@@ -283,7 +292,7 @@ export const DailySalesManagementView: React.FC = () => {
   const [page, setPage] = useState(1);
   const [transactionPage, setTransactionPage] = useState(1);
   const [apiSales, setApiSales] = useState<SaleRecord[] | null>(null);
-  const [apiSalesReturns, setApiSalesReturns] = useState<Array<{ id: string; date: string; invoiceNumber: string; customer: string; reason: string; amount: number; creditAppliedAmount: number; settlementType: string; returnedBy?: string | null; settlements: Array<{ id: string; type: string; amount: number; method?: string | null; reference?: string | null; date: string }> }>>([]);
+  const [apiSalesReturns, setApiSalesReturns] = useState<Array<{ id: string; date: string; invoiceNumber: string; customer: string; reason: string; amount: number; creditAppliedAmount: number; settlementType: string; returnedBy?: string | null; items: Array<{ productName: string; quantity: number; displayQuantity: number | null; displayUnitName?: string | null; displayUnitSymbol?: string | null; unitName: string; unitSymbol?: string | null }>; settlements: Array<{ id: string; type: string; amount: number; method?: string | null; reference?: string | null; date: string }> }>>([]);
   const [apiCreditCancellations, setApiCreditCancellations] = useState<Array<{ id: string; date: string; invoiceNumber: string; customer: string; reason: string; amount: number; creditReversedAmount: number | null; refundedAmount: number; actualReceivedAmount: number; pendingRefundAmount: number; cancelledBy?: string | null; recordedPayments: Array<{ id: string; method: string; amount: number }>; actualPayments: Array<{ method: string; amount: number }>; paymentCorrections: Array<{ id: string; type: string; method: string; amount: number; date: string }>; refunds: Array<{ id: string; amount: number; method: string; reference?: string | null; date: string }> }>>([]);
   const [invoiceDetail, setInvoiceDetail] = useState<ApiSaleReturnDetail | null>(null);
   const [returnDetailsOnly, setReturnDetailsOnly] = useState(false);
@@ -327,6 +336,15 @@ export const DailySalesManagementView: React.FC = () => {
         customer: String(salesReturn.customer || 'Walk-in customer'), reason: String(salesReturn.reason || ''),
         amount: Number(salesReturn.amount) || 0, creditAppliedAmount: Number(salesReturn.creditAppliedAmount) || 0,
         settlementType: String(salesReturn.settlementType || ''), returnedBy: salesReturn.returnedBy || null,
+        items: (salesReturn.items || []).map((item: any) => ({
+          productName: String(item.productName || ''),
+          quantity: Number(item.quantity) || 0,
+          displayQuantity: item.displayQuantity == null ? null : Number(item.displayQuantity),
+          displayUnitName: item.displayUnitName || null,
+          displayUnitSymbol: item.displayUnitSymbol || null,
+          unitName: String(item.unitName || ''),
+          unitSymbol: item.unitSymbol || null,
+        })),
         settlements: (salesReturn.settlements || []).map((settlement: any) => ({ id: String(settlement.id), type: String(settlement.type), amount: Number(settlement.amount) || 0, method: settlement.method || null, reference: settlement.reference || null, date: String(settlement.date) })),
       })));
       const creditCancellations = reports.flatMap((report: any) => (report.creditCancellations || []).map((cancellation: any) => ({
@@ -797,7 +815,7 @@ export const DailySalesManagementView: React.FC = () => {
       refunds.forEach((refund) => details.push({ id: refund.id, group: 'Settlement details', label: 'Refund completed', amount: refund.amount, method: refund.method, reference: refund.reference, date: refund.date }));
       if (pendingAmount > 0) details.push({ id: `${row.id}-pending`, group: 'Settlement details', label: 'Refund Pending', amount: pendingAmount });
       if (!details.length) details.push({ id: `${row.id}-none`, group: 'Settlement details', label: 'No refund or credit settlement required', amount: 0 });
-      return { id: `return-${row.id}`, date: row.date, invoiceNumber: row.invoiceNumber, customer: row.customer, transactionType: 'Sales Return', reason: row.reason, amount: row.amount, settlementStatus, staff: row.returnedBy, details };
+      return { id: `return-${row.id}`, date: row.date, invoiceNumber: row.invoiceNumber, customer: row.customer, transactionType: 'Sales Return', reason: row.reason, amount: row.amount, settlementStatus, staff: row.returnedBy, returnedProducts: row.items, details };
     }),
     ...apiCreditCancellations.filter((row) => inRange(row.date.slice(0, 10))).map((row): TransactionHistoryEntry => {
       const refundedAmount = row.refunds.reduce((total, refund) => total + refund.amount, 0);
@@ -848,7 +866,7 @@ export const DailySalesManagementView: React.FC = () => {
   const pageTransactions = getPageRecords(activeReturnRows, safeTransactionPage, pageSize);
   const transactionRange = getPaginationRange(activeReturnRows.length, safeTransactionPage, pageSize);
   const creditReturnsTab = activeTab === 'credit-returns';
-  const returnTableColumnCount = creditReturnsTab ? 8 : 6;
+  const returnTableColumnCount = creditReturnsTab ? 8 : 7;
   const printSalesTotal = matchingSales.reduce((sum, sale) => sum + (sale.netSalesAmount ?? sale.amount), 0);
   const printPaymentsTotal = matchingSales.reduce((sum, sale) => sum + sale.amount, 0);
   const printExpensesTotal = matchingExpenses.reduce((sum, expense) => sum + expense.amount, 0);
@@ -1153,8 +1171,14 @@ console.log(pageSales,"pageSales");
             <div><h2 className="text-sm font-bold text-[#272727]">{activeTab === 'product-returns' ? 'Product Returns' : 'Credit Returns'}</h2></div>
             <strong className="text-sm text-[#a86600]">{activeReturnRows.length} records</strong>
           </div>
-          <div className="overflow-x-auto"><table className={creditReturnsTab ? 'w-full min-w-[1260px] border-collapse text-left text-sm' : 'w-full min-w-[900px] border-collapse text-left text-sm'}><thead><tr className="h-10 bg-[#f6f5f2] text-xs font-bold uppercase tracking-wide text-[#6d685f]"><th className="px-4 py-2">Date &amp; time</th><th className="px-4 py-2">Invoice</th><th className="px-4 py-2">Customer</th><th className="px-4 py-2">Reason</th>{creditReturnsTab ? <><th className="px-4 py-2 text-right">Bill Amount</th><th className="px-4 py-2 text-right">Credit Reversed</th><th className="px-4 py-2 text-right">Refunded Amount</th></> : <th className="px-4 py-2 text-right">Amount</th>}<th className="px-4 py-2">Settlement status</th></tr></thead><tbody className="divide-y divide-[#efede8] text-sm text-[#272727]">
-            {apiLoading ? <tr><td colSpan={returnTableColumnCount} className="px-4 py-14 text-center"><LoaderOne /></td></tr> : pageTransactions.map((transaction) => <tr key={transaction.id} className="transition hover:bg-[#fcfbf9]"><td className="whitespace-nowrap px-4 py-2 text-xs text-[#68645e]">{formatSaleDateTime(transaction.date)}</td><td className="px-4 py-2"><button type="button" onClick={() => setSelectedTransaction(transaction)} title="Open transaction details" className="font-semibold text-[#a86600] hover:underline">{transaction.invoiceNumber}</button></td><td className="px-4 py-2">{transaction.customer}</td><td className="max-w-[260px] truncate px-4 py-2" title={transaction.reason}>{transaction.reason || '—'}</td>{creditReturnsTab ? <><td className="whitespace-nowrap px-4 py-2 text-right font-semibold tabular-nums">{formatCurrency(transaction.billAmount ?? transaction.amount)}</td><td className="whitespace-nowrap px-4 py-2 text-right font-semibold tabular-nums">{transaction.creditReversedAmount == null ? <span className="font-normal text-[#77736d]">Unavailable</span> : formatCurrency(transaction.creditReversedAmount)}</td><td className="whitespace-nowrap px-4 py-2 text-right font-semibold tabular-nums">{formatCurrency(transaction.refundedAmount ?? 0)}</td></> : <td className="whitespace-nowrap px-4 py-2 text-right font-semibold">{formatCurrency(transaction.amount)}</td>}<td className="px-4 py-2"><span className={`inline-flex rounded-full px-2.5 py-1 text-xs font-semibold ${transaction.settlementStatus.includes('Pending') ? 'bg-[#fff5d9] text-[#765000]' : transaction.settlementStatus === 'Refunded' ? 'bg-[#eaf5ed] text-[#2f6d3d]' : transaction.settlementStatus === 'Customer Credit' ? 'bg-[#edf3ff] text-[#375b9d]' : 'bg-[#f1f1ef] text-[#625d54]'}`}>{transaction.settlementStatus}</span></td></tr>)}
+          <div className="overflow-x-auto"><table className={creditReturnsTab ? 'w-full min-w-[1260px] border-collapse text-left text-sm' : 'w-full min-w-[1080px] border-collapse text-left text-sm'}><thead><tr className="h-10 bg-[#f6f5f2] text-xs font-bold uppercase tracking-wide text-[#6d685f]"><th className="px-4 py-2">Date &amp; time</th><th className="px-4 py-2">Invoice</th><th className="px-4 py-2">Customer</th>{!creditReturnsTab && <th className="px-4 py-2">Returned products</th>}<th className="px-4 py-2">Reason</th>{creditReturnsTab ? <><th className="px-4 py-2 text-right">Bill Amount</th><th className="px-4 py-2 text-right">Credit Reversed</th><th className="px-4 py-2 text-right">Refunded Amount</th></> : <th className="px-4 py-2 text-right">Amount</th>}<th className="px-4 py-2">Settlement status</th></tr></thead><tbody className="divide-y divide-[#efede8] text-sm text-[#272727]">
+            {apiLoading ? <tr><td colSpan={returnTableColumnCount} className="px-4 py-14 text-center"><LoaderOne /></td></tr> : pageTransactions.map((transaction) => <tr key={transaction.id} className="transition hover:bg-[#fcfbf9]"><td className="whitespace-nowrap px-4 py-2 text-xs text-[#68645e]">{formatSaleDateTime(transaction.date)}</td><td className="px-4 py-2"><button type="button" onClick={() => setSelectedTransaction(transaction)} title="Open transaction details" className="font-semibold text-[#a86600] hover:underline">{transaction.invoiceNumber}</button></td><td className="px-4 py-2">{transaction.customer}</td>{!creditReturnsTab && <td className="px-4 py-2 text-xs"><div className="space-y-1">{transaction.returnedProducts?.length ? transaction.returnedProducts.map((product, index) => {
+              const quantity = product.displayQuantity ?? product.quantity;
+              const unit = product.displayQuantity != null
+                ? product.displayUnitSymbol || product.displayUnitName
+                : product.unitSymbol || product.unitName;
+              return <div key={`${transaction.id}-item-${index}`} className="whitespace-nowrap">{product.productName} × {quantity.toLocaleString('en-IN', { maximumFractionDigits: 3 })}{unit ? ` ${unit}` : ''}</div>;
+            }) : <span className="text-[#77736d]">—</span>}</div></td>}<td className="max-w-[260px] truncate px-4 py-2" title={transaction.reason}>{transaction.reason || '—'}</td>{creditReturnsTab ? <><td className="whitespace-nowrap px-4 py-2 text-right font-semibold tabular-nums">{formatCurrency(transaction.billAmount ?? transaction.amount)}</td><td className="whitespace-nowrap px-4 py-2 text-right font-semibold tabular-nums">{transaction.creditReversedAmount == null ? <span className="font-normal text-[#77736d]">Unavailable</span> : formatCurrency(transaction.creditReversedAmount)}</td><td className="whitespace-nowrap px-4 py-2 text-right font-semibold tabular-nums">{formatCurrency(transaction.refundedAmount ?? 0)}</td></> : <td className="whitespace-nowrap px-4 py-2 text-right font-semibold">{formatCurrency(transaction.amount)}</td>}<td className="px-4 py-2"><span className={`inline-flex rounded-full px-2.5 py-1 text-xs font-semibold ${transaction.settlementStatus.includes('Pending') ? 'bg-[#fff5d9] text-[#765000]' : transaction.settlementStatus === 'Refunded' ? 'bg-[#eaf5ed] text-[#2f6d3d]' : transaction.settlementStatus === 'Customer Credit' ? 'bg-[#edf3ff] text-[#375b9d]' : 'bg-[#f1f1ef] text-[#625d54]'}`}>{transaction.settlementStatus}</span></td></tr>)}
             {!apiLoading && activeReturnRows.length === 0 && <tr><td colSpan={returnTableColumnCount} className="px-4 py-10 text-center text-sm text-[#77736d]">{activeTab === 'product-returns' ? 'No product returns match this date range and search.' : 'No credit returns match this date range and search.'}</td></tr>}
           </tbody></table></div>
           <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-[#eee8df] bg-[#f8f7f4] px-4 py-3"><span className="text-xs text-[#6b665c]">Showing <strong className="text-[#272727]">{transactionRange.start}-{transactionRange.end}</strong> of <strong className="text-[#272727]">{activeReturnRows.length}</strong> records</span><PaginationControls totalRecords={activeReturnRows.length} page={safeTransactionPage} pageSize={pageSize} onPageChange={setTransactionPage} /></footer>
@@ -1348,8 +1372,14 @@ console.log(pageSales,"pageSales");
           <h2>{activeTab === 'product-returns' ? 'Product Returns' : 'Credit Returns'} <span>({activeReturnRows.length})</span></h2>
           <table className={creditReturnsTab ? 'register-print-sales register-print-credit-returns' : 'register-print-sales'}>
             {creditReturnsTab ? <colgroup><col style={{ width: '12%' }} /><col style={{ width: '11%' }} /><col style={{ width: '12%' }} /><col style={{ width: '18%' }} /><col style={{ width: '12%' }} /><col style={{ width: '12%' }} /><col style={{ width: '12%' }} /><col style={{ width: '11%' }} /></colgroup> : null}
-            <thead><tr><th>Date &amp; time</th><th>Invoice</th><th>Customer</th><th>Reason</th>{creditReturnsTab ? <><th>Bill Amount (₹)</th><th>Credit Reversed (₹)</th><th>Refunded Amount (₹)</th></> : <th>Amount (₹)</th>}<th>Settlement status</th></tr></thead>
-            <tbody>{activeReturnRows.map((transaction) => <tr key={transaction.id}><td>{formatSaleDateTime(transaction.date)}</td><td>{transaction.invoiceNumber}</td><td>{transaction.customer}</td><td>{transaction.reason || '—'}</td>{creditReturnsTab ? <><td className="register-print-money">{formatCurrency(transaction.billAmount ?? transaction.amount)}</td><td className="register-print-money">{transaction.creditReversedAmount == null ? 'Unavailable' : formatCurrency(transaction.creditReversedAmount)}</td><td className="register-print-money">{formatCurrency(transaction.refundedAmount ?? 0)}</td></> : <td>{formatCurrency(transaction.amount)}</td>}<td>{transaction.settlementStatus}</td></tr>)}{activeReturnRows.length === 0 && <tr><td colSpan={creditReturnsTab ? 8 : 6} className="register-print-empty">No records in this range.</td></tr>}</tbody>
+            <thead><tr><th>Date &amp; time</th><th>Invoice</th><th>Customer</th>{!creditReturnsTab && <th>Returned products</th>}<th>Reason</th>{creditReturnsTab ? <><th>Bill Amount (₹)</th><th>Credit Reversed (₹)</th><th>Refunded Amount (₹)</th></> : <th>Amount (₹)</th>}<th>Settlement status</th></tr></thead>
+            <tbody>{activeReturnRows.map((transaction) => <tr key={transaction.id}><td>{formatSaleDateTime(transaction.date)}</td><td>{transaction.invoiceNumber}</td><td>{transaction.customer}</td>{!creditReturnsTab && <td>{transaction.returnedProducts?.length ? transaction.returnedProducts.map((product, index) => {
+              const quantity = product.displayQuantity ?? product.quantity;
+              const unit = product.displayQuantity != null
+                ? product.displayUnitSymbol || product.displayUnitName
+                : product.unitSymbol || product.unitName;
+              return <div key={`${transaction.id}-print-item-${index}`}>{product.productName} × {quantity.toLocaleString('en-IN', { maximumFractionDigits: 3 })}{unit ? ` ${unit}` : ''}</div>;
+            }) : '—'}</td>}<td>{transaction.reason || '—'}</td>{creditReturnsTab ? <><td className="register-print-money">{formatCurrency(transaction.billAmount ?? transaction.amount)}</td><td className="register-print-money">{transaction.creditReversedAmount == null ? 'Unavailable' : formatCurrency(transaction.creditReversedAmount)}</td><td className="register-print-money">{formatCurrency(transaction.refundedAmount ?? 0)}</td></> : <td>{formatCurrency(transaction.amount)}</td>}<td>{transaction.settlementStatus}</td></tr>)}{activeReturnRows.length === 0 && <tr><td colSpan={creditReturnsTab ? 8 : 7} className="register-print-empty">No records in this range.</td></tr>}</tbody>
           </table>
         </section>}
       </article>

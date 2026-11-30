@@ -588,6 +588,27 @@ export type ApiDailyCreditCancellation = {
 };
 
 export type ApiDailySalesReport = {
+  salesReturns?: Array<{
+    id: string;
+    date: string;
+    invoiceNumber: string;
+    customer: string;
+    reason: string;
+    amount: string | number;
+    creditAppliedAmount: string | number;
+    settlementType: string;
+    returnedBy?: string | null;
+    items: Array<{
+      productName: string;
+      quantity: string | number;
+      displayQuantity: string | number | null;
+      displayUnitName?: string | null;
+      displayUnitSymbol?: string | null;
+      unitName: string;
+      unitSymbol?: string | null;
+    }>;
+    settlements: Array<{ id: string; type: string; amount: string | number; method?: string | null; reference?: string | null; date: string }>;
+  }>;
   creditCancellations: ApiDailyCreditCancellation[];
   refunds?: Array<{
     id: string;
