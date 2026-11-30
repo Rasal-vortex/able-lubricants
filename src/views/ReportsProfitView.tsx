@@ -224,10 +224,10 @@ export const ReportsProfitView: React.FC = () => {
         {(report === 'daily' || report === 'profit') && (
           <section className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
             {([
-              ['Net sales', displayedNetSales, ShoppingCart],
-              ['Net purchases', netPurchases, Package],
-              ['Expenses', displayedExpenses, Wallet],
-              ['Net profit', displayedNetProfit, TrendingUp],
+              ['Net sales', Math.max(0, displayedNetSales), ShoppingCart],
+              ['Net purchases', netPurchases === null ? null : Math.max(0, netPurchases), Package],
+              ['Expenses', Math.max(0, displayedExpenses), Wallet],
+              ['Net profit', Math.max(0, displayedNetProfit), TrendingUp],
             ] as Array<[string, number | null, LucideIcon]>).map(([label, value, Icon], index) => (
               <div key={label} className="relative isolate overflow-hidden rounded-2xl border border-[#e7e4de] bg-gradient-to-br from-white via-[#fbfaf8] to-[#f1efeb] p-4 shadow-[0_3px_12px_rgba(37,27,12,.06)]">
                 <Icon aria-hidden="true" size={76} strokeWidth={1.5} className="pointer-events-none absolute -bottom-3 -right-2 -z-10 text-[#77736d] opacity-[0.09]" />

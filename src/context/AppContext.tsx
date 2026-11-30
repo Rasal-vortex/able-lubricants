@@ -129,6 +129,7 @@ const mapSupplierLedgerReports = (ledgers: any[]) => {
         invoiceNumber,
         partyName: ledger.supplier?.name || '',
         invoiceDate: String(purchase.date || '').slice(0, 10),
+        createdAt: purchase.createdAt ? String(purchase.createdAt) : undefined,
         items: (purchase.items || []).map((item: any) => ({
           id: item.id,
           productId: item.productId || undefined,
@@ -1405,6 +1406,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       ...billData,
       id: apiPurchase.id,
       supplierId: supplier.id,
+      createdAt: apiPurchase.createdAt,
       status: apiPurchase.paymentStatus || 'UNPAID',
       totalAmount,
       subtotal: totalAmount,

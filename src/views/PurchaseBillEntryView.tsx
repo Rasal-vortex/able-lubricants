@@ -16,6 +16,11 @@ const localIso = () => {
     .slice(0, 10);
 };
 const makeNumber = () => `PUR-${Date.now().toString().slice(-7)}`;
+const formatPurchaseTime = (createdAt?: string) => {
+  if (!createdAt) return null;
+  const date = new Date(createdAt);
+  return Number.isNaN(date.getTime()) ? null : date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+};
 export const PurchaseBillEntryView: React.FC = () => {
   const {
     purchases,
@@ -44,6 +49,7 @@ export const PurchaseBillEntryView: React.FC = () => {
   const purchaseRequestKey = useRef(crypto.randomUUID());
   const [activeTab, setActiveTab] = useState<"new" | "history">("new");
   const [historyPage, setHistoryPage] = useState(1);
+  const [historyMode, setHistoryMode] = useState<"purchases" | "cancelled">("purchases");
   const [items, setItems] = useState<PurchaseLineItem[]>([
     {
       id: "line-1",
@@ -411,18 +417,20 @@ export const PurchaseBillEntryView: React.FC = () => {
     }
   };
   const searchTerm = recentSearch.trim().toLowerCase();
+  const cancelledPurchaseCount = purchases.filter((purchase) => purchase.status === "CANCELLED").length;
   const filtered = purchases.filter(
     (p) =>
-      !searchTerm ||
-      `${p.partyName} ${p.items.map((item) => item.name).join(" ")} ${p.invoiceNumber}`
-        .toLowerCase()
-        .includes(searchTerm),
+      (historyMode === "cancelled" ? p.status === "CANCELLED" : p.status !== "CANCELLED") &&
+      (!searchTerm ||
+        `${p.partyName} ${p.items.map((item) => item.name).join(" ")} ${p.invoiceNumber}`
+          .toLowerCase()
+          .includes(searchTerm)),
   );
   const historyPageCount = Math.max(1, Math.ceil(filtered.length / DEFAULT_PAGE_SIZE));
   const safeHistoryPage = Math.min(historyPage, historyPageCount);
   const pagePurchases = getPageRecords(filtered, safeHistoryPage);
   const historyRange = getPaginationRange(filtered.length, safeHistoryPage);
-  useEffect(() => { setHistoryPage(1); }, [searchTerm]);
+  useEffect(() => { setHistoryPage(1); }, [searchTerm, historyMode]);
   useEffect(() => { if (historyPage > historyPageCount) setHistoryPage(historyPageCount); }, [historyPage, historyPageCount]);
   const clearPurchaseData = () => {
     if (!window.confirm("Reset the purchase form? Saved purchases will remain unchanged.")) return;
@@ -472,6 +480,28 @@ export const PurchaseBillEntryView: React.FC = () => {
           ))}
         </div>
         <div className="ml-auto flex flex-wrap items-center justify-end gap-3">
+        {activeTab === "history" && (
+          <div className="inline-flex items-center gap-1 rounded-lg border border-[#e9e3d9] bg-white p-1 shadow-sm" aria-label="Purchase history filter">
+            <button
+              type="button"
+              aria-pressed={historyMode === "purchases"}
+              onClick={() => setHistoryMode("purchases")}
+              className={`h-8 rounded-md px-3 text-sm font-semibold transition-colors ${historyMode === "purchases" ? "bg-[#fff1c9] text-[#493819]" : "text-[#6b665c] hover:bg-[#f8f7f4]"}`}
+            >
+              Purchases
+            </button>
+            <button
+              type="button"
+              aria-pressed={historyMode === "cancelled"}
+              onClick={() => setHistoryMode("cancelled")}
+              className={`inline-flex h-8 items-center gap-1.5 rounded-md px-3 text-sm font-semibold transition-colors ${historyMode === "cancelled" ? "bg-[#fff1c9] text-[#493819]" : "text-[#6b665c] hover:bg-[#f8f7f4]"}`}
+            >
+              <span className="material-symbols-outlined text-[17px]">history</span>
+              Cancelled Purchases
+              <span className={`rounded-full px-1.5 py-0.5 text-xs ${historyMode === "cancelled" ? "bg-white/70" : "bg-[#f1efeb]"}`}>{cancelledPurchaseCount}</span>
+            </button>
+          </div>
+        )}
         {activeTab === "history" && (
           <input
             value={recentSearch}
@@ -614,7 +644,8 @@ export const PurchaseBillEntryView: React.FC = () => {
                 {pagePurchases.map((p) => (
                   <tr key={p.id}>
                     <td className="px-4 py-3 text-[#68645e]">
-                      {p.invoiceDate}
+                      <div>{p.invoiceDate}</div>
+                      {formatPurchaseTime(p.createdAt) && <div className="mt-0.5 text-xs text-[#8b867d]">{formatPurchaseTime(p.createdAt)}</div>}
                     </td>
                     <td className="px-4 py-3 font-mono font-semibold text-[#a86600]">
                       {p.invoiceNumber}
@@ -648,7 +679,7 @@ export const PurchaseBillEntryView: React.FC = () => {
                       colSpan={9}
                       className="px-4 py-12 text-center text-[#77736d]"
                     >
-                      No purchases found.
+                      {historyMode === "cancelled" ? "No cancelled purchases found." : "No purchases found."}
                     </td>
                   </tr>
                 )}

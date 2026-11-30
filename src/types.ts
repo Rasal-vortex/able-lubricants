@@ -177,6 +177,7 @@ export interface PurchaseBill {
   invoiceNumber: string;
   partyName: string;
   invoiceDate: string;
+  createdAt?: string;
   items: PurchaseLineItem[];
   subtotal: number;
   taxShipping: number;
