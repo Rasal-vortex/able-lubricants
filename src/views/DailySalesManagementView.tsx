@@ -867,7 +867,6 @@ export const DailySalesManagementView: React.FC = () => {
   const transactionRange = getPaginationRange(activeReturnRows.length, safeTransactionPage, pageSize);
   const creditReturnsTab = activeTab === 'credit-returns';
   const returnTableColumnCount = creditReturnsTab ? 8 : 7;
-  const printSalesTotal = matchingSales.reduce((sum, sale) => sum + (sale.netSalesAmount ?? sale.amount), 0);
   const printPaymentsTotal = matchingSales.reduce((sum, sale) => sum + sale.amount, 0);
   const printExpensesTotal = matchingExpenses.reduce((sum, expense) => sum + expense.amount, 0);
 console.log(pageSales,"pageSales");
@@ -1083,7 +1082,7 @@ console.log(pageSales,"pageSales");
           <div className="overflow-x-auto">
             <table className="w-full min-w-[950px] border-collapse text-left">
               <thead><tr className="h-10 bg-[#f6f5f2] text-xs font-bold uppercase tracking-wide text-[#6d685f]">
-                <th className="px-4 py-2">Date &amp; time</th><th className="px-4 py-2">Bill number</th><th className="px-4 py-2">Product name</th><th className="px-4 py-2 text-right">Net collection (₹)</th><th className="px-4 py-2 text-center">Mode of payment</th><th className="px-4 py-2 text-center">Return</th><th className="px-4 py-2 text-center">Receipt</th>
+                <th className="px-4 py-2">Date &amp; time</th><th className="px-4 py-2">Bill number</th><th className="px-4 py-2">Product name</th><th className="px-4 py-2 text-right">Net collection</th><th className="px-4 py-2 text-center">Mode of payment</th><th className="px-4 py-2 text-center">Return</th><th className="px-4 py-2 text-center">Receipt</th>
               </tr></thead>
               <tbody className="divide-y divide-[#efede8] text-sm text-[#272727]">
                 {apiLoading ? (
@@ -1103,7 +1102,6 @@ console.log(pageSales,"pageSales");
                     </td>
                     <td className="whitespace-nowrap px-4 py-2 text-right font-semibold">
                       <span>{formatCurrency(item.amount)}</span>
-                      {!item.isCreditRepayment && !item.isCollectionAdjustment && item.netSalesAmount !== undefined && <span className="mt-1 block text-[11px] font-medium text-[#4c6b45]">Net sale {formatCurrency(item.netSalesAmount)}</span>}
                       {!item.isCreditRepayment && !item.isCollectionAdjustment && (item.discountAmount || 0) > 0 && (
                         <span className="mt-1 block text-[11px] font-medium text-[#9a6700]">
                           Discount {formatCurrency(item.discountAmount || 0)}
@@ -1156,7 +1154,7 @@ console.log(pageSales,"pageSales");
               <span>Showing <strong className="text-[#272727]">{salesRange.start}-{salesRange.end}</strong> of <strong className="text-[#272727]">{filteredSales.length}</strong> bills</span>
             </div>
             <div className="flex flex-wrap items-center justify-end gap-4">
-              <div className="text-right"><div className="text-xs font-semibold uppercase tracking-wide text-[#77736d]">Net sales total</div><div className="text-xl font-extrabold text-[#493819]">{formatCurrency(printSalesTotal)}</div></div>
+              <div className="text-right"><div className="text-xs font-semibold uppercase tracking-wide text-[#77736d]">Net collection total</div><div className="text-xl font-extrabold text-[#493819]">{formatCurrency(printPaymentsTotal)}</div></div>
               <PaginationControls totalRecords={filteredSales.length} page={safePage} pageSize={pageSize} onPageChange={setPage} />
             </div>
           </footer>
@@ -1340,7 +1338,7 @@ console.log(pageSales,"pageSales");
         </div>
 
         {activeTab === 'sales' ? <div className="register-print-totals">
-          <div><span>Total sales</span><strong>{formatCurrency(printSalesTotal)}</strong></div>
+          <div><span>Net collection total</span><strong>{formatCurrency(printPaymentsTotal)}</strong></div>
         </div> : activeTab === 'expenses' ? <div className="register-print-totals">
           <div><span>Total expenses</span><strong>{formatCurrency(printExpensesTotal)}</strong></div>
         </div> : <div className="register-print-totals"><div><span>{activeTab === 'product-returns' ? 'Product returns' : 'Credit returns'}</span><strong>{activeReturnRows.length} records</strong></div></div>}
@@ -1348,13 +1346,13 @@ console.log(pageSales,"pageSales");
         {activeTab === 'sales' ? <section className="register-print-section">
           <h2>Sales <span>({filteredSales.length})</span></h2>
           <table className="register-print-sales">
-            <thead><tr><th>Date &amp; time</th><th>Bill number</th><th>Product name</th><th>Net collection (₹)</th><th>Net sales (₹)</th><th>Bill total (₹)</th><th>Discount given (₹)</th><th>Payment mode</th></tr></thead>
+            <thead><tr><th>Date &amp; time</th><th>Bill number</th><th>Product name</th><th>Net collection</th><th>Bill total (₹)</th><th>Discount given (₹)</th><th>Payment mode</th></tr></thead>
             <tbody>
               {filteredSales.map((sale) => <tr key={sale.id}>
-                <td>{formatSaleDateTime(sale.dateTime)}</td><td>{sale.billNumber}</td><td style={{ whiteSpace: 'pre-line' }}>{sale.itemsList}</td><td>{formatCurrency(sale.amount)}{(sale.couponAmount || 0) > 0 && <small style={{ display: 'block', color: '#5940a5' }}>Coupon {formatCurrency(sale.couponAmount || 0)}</small>}</td><td>{formatCurrency(sale.netSalesAmount ?? sale.billTotal ?? 0)}</td><td>{sale.paymentMode.includes('Credit settlement') && sale.billTotal !== undefined ? formatCurrency(sale.billTotal) : '—'}</td><td>{(sale.discountAmount || 0) > 0 ? formatCurrency(sale.discountAmount || 0) : '—'}</td><td>{sale.paymentMode}</td>
+                <td>{formatSaleDateTime(sale.dateTime)}</td><td>{sale.billNumber}</td><td style={{ whiteSpace: 'pre-line' }}>{sale.itemsList}</td><td>{formatCurrency(sale.amount)}{(sale.couponAmount || 0) > 0 && <small style={{ display: 'block', color: '#5940a5' }}>Coupon {formatCurrency(sale.couponAmount || 0)}</small>}</td><td>{sale.paymentMode.includes('Credit settlement') && sale.billTotal !== undefined ? formatCurrency(sale.billTotal) : '—'}</td><td>{(sale.discountAmount || 0) > 0 ? formatCurrency(sale.discountAmount || 0) : '—'}</td><td>{sale.paymentMode}</td>
               </tr>)}
-              {filteredSales.length === 0 && <tr><td colSpan={8} className="register-print-empty">No sales in this range.</td></tr>}
-              {matchingSales.length > 0 && <tr><td colSpan={3}><strong>Period totals</strong></td><td><strong>{formatCurrency(printPaymentsTotal)}</strong></td><td><strong>{formatCurrency(printSalesTotal)}</strong></td><td /><td /><td /></tr>}
+              {filteredSales.length === 0 && <tr><td colSpan={7} className="register-print-empty">No sales in this range.</td></tr>}
+              {matchingSales.length > 0 && <tr><td colSpan={3}><strong>Net collection total</strong></td><td><strong>{formatCurrency(printPaymentsTotal)}</strong></td><td /><td /><td /></tr>}
             </tbody>
           </table>
         </section> : activeTab === 'expenses' ? <section className="register-print-section">

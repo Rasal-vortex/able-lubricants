@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useApp } from '../context/AppContext';
 import { formatCurrency } from '../utils/currency';
-import { getExpenseReport, getProfitReport, getPurchaseReport, getSalesReport, type PurchaseReportResponse } from '../services/api';
+import { getExpenseReport, getProfitReport, getPurchaseReport, type PurchaseReportResponse } from '../services/api';
 import LoaderOne from '../components/ui/loader-one';
 import CountUp from '../components/ReactBitsCountUp';
 import { Package, ShoppingCart, TrendingUp, Wallet, type LucideIcon } from 'lucide-react';
@@ -17,8 +17,6 @@ export const ReportsProfitView: React.FC = () => {
   const [to, setTo] = useState(today);
   const [apiProfit, setApiProfit] = useState<any>(null);
   const [profitLoading, setProfitLoading] = useState(false);
-  const [apiSalesReport, setApiSalesReport] = useState<any>(null);
-  const [salesLoading, setSalesLoading] = useState(false);
   const [apiExpenseReport, setApiExpenseReport] = useState<any>(null);
   const [expenseLoading, setExpenseLoading] = useState(false);
   const [apiPurchaseReport, setApiPurchaseReport] = useState<PurchaseReportResponse | null>(null);
@@ -34,14 +32,13 @@ export const ReportsProfitView: React.FC = () => {
   const inRange = (value?: string) => { const date = normalizeDate(value); return Boolean(date) && (!from || date >= from) && (!to || date <= to); };
   const rangedPurchases = purchases.filter(p => inRange(p.invoiceDate));
   const rangedExpenses = expenses.filter(e => inRange(e.date));
-  const totalSales = apiSalesReport ? Number(apiSalesReport.totals?.sales || 0) : 0;
   const totalExpenses = rangedExpenses.reduce((n, e) => n + e.amount, 0);
   useEffect(() => {
-    if ((report !== 'profit' && report !== 'daily') || !authSession) { setApiProfit(null); return; }
+    if (!['profit', 'daily', 'sales'].includes(report) || !authSession) { setApiProfit(null); return; }
     let cancelled = false;
     setApiProfit(null);
     setProfitLoading(true);
-    void getProfitReport(authSession.token, `${from}T00:00:00`, `${to}T23:59:59`).then((result) => {
+    void getProfitReport(authSession.token, from, to).then((result) => {
       if (!cancelled) setApiProfit(result);
     }).catch((error) => {
       if (!cancelled) { setApiProfit(null); showToast(error instanceof Error ? error.message : 'Profit report could not be loaded.', 'error'); }
@@ -49,23 +46,11 @@ export const ReportsProfitView: React.FC = () => {
     return () => { cancelled = true; };
   }, [report, authSession, from, to, showToast]);
   useEffect(() => {
-    if ((report !== 'daily' && report !== 'sales') || !authSession) { setApiSalesReport(null); return; }
-    let cancelled = false;
-    setApiSalesReport(null);
-    setSalesLoading(true);
-    void getSalesReport(authSession.token, `${from}T00:00:00`, `${to}T23:59:59`).then((result) => {
-      if (!cancelled) setApiSalesReport(result);
-    }).catch((error) => {
-      if (!cancelled) { setApiSalesReport(null); showToast(error instanceof Error ? error.message : 'Sales report could not be loaded.', 'error'); }
-    }).finally(() => { if (!cancelled) setSalesLoading(false); });
-    return () => { cancelled = true; };
-  }, [report, authSession, from, to, showToast]);
-  useEffect(() => {
     if (report !== 'daily' || !authSession) { setApiExpenseReport(null); return; }
     let cancelled = false;
     setApiExpenseReport(null);
     setExpenseLoading(true);
-    void getExpenseReport(authSession.token, `${from}T00:00:00`, `${to}T23:59:59`).then((result) => {
+    void getExpenseReport(authSession.token, from, to).then((result) => {
       if (!cancelled) setApiExpenseReport(result);
     }).catch((error) => {
       if (!cancelled) { setApiExpenseReport(null); showToast(error instanceof Error ? error.message : 'Expense report could not be loaded.', 'error'); }
@@ -83,7 +68,7 @@ export const ReportsProfitView: React.FC = () => {
     setApiPurchaseReport(null);
     setPurchaseReportError(null);
     setPurchaseReportLoading(true);
-    void getPurchaseReport(authSession.token, `${from}T00:00:00`, `${to}T23:59:59`).then((result) => {
+    void getPurchaseReport(authSession.token, from, to).then((result) => {
       if (result.postedPurchaseTotal == null || !Number.isFinite(Number(result.postedPurchaseTotal))) {
         throw new Error('Posted purchase total is unavailable from the reporting API.');
       }
@@ -98,23 +83,25 @@ export const ReportsProfitView: React.FC = () => {
     }).finally(() => { if (!cancelled) setPurchaseReportLoading(false); });
     return () => { cancelled = true; };
   }, [report, authSession, from, to, showToast]);
-  const salesInvoices = apiSalesReport?.invoices as any[] | undefined;
-  const apiTotalSales = Number(apiSalesReport?.totals?.sales ?? 0);
   const postedPurchases = apiPurchaseReport ? Number(apiPurchaseReport.postedPurchaseTotal) : null;
   const profitTotals = apiProfit?.totals;
-  const displayedNetSales = report === 'profit' && profitTotals
-    ? Number(profitTotals.netSales ?? (apiProfit.invoices || []).reduce((total: number, invoice: any) => total + (invoice.items || []).reduce((invoiceTotal: number, item: any) => invoiceTotal + Number(item.saleAmount || 0), 0), 0))
-    : (report === 'daily' || report === 'sales') ? apiTotalSales : totalSales;
+  const displayedNetSales = Number(profitTotals?.netSales ?? 0);
   const displayedExpenses = report === 'daily' && apiExpenseReport
     ? Number(apiExpenseReport.total)
     : report === 'profit' && profitTotals
       ? Number(profitTotals.totalExpenses)
       : totalExpenses;
   const displayedNetProfit = (report === 'profit' || report === 'daily') && profitTotals
-    ? Number(profitTotals.finalProfit)
-    : totalSales - totalExpenses;
+      ? Number(profitTotals.finalProfit)
+      : 0;
   const reportRows = useMemo<Array<Array<string | number>>>(() => {
-    if (report === 'sales') return (salesInvoices || []).map((s) => [normalizeDate(s.date), s.invoiceNumber, s.customer, (s.payments || []).map((payment: any) => payment.method).join(' + ') || 'Credit', formatCurrency(Number(s.total))]);
+    if (report === 'sales') return (apiProfit?.settledSalesEvents || []).map((event: any) => [
+      normalizeDate(event.date),
+      event.eventType === 'RETURN' ? `Return · ${event.invoiceNumber}` : event.invoiceNumber,
+      event.customer,
+      event.eventType === 'RETURN' ? 'Sales return' : (event.paymentMethods || []).join(' + ') || 'Credit',
+      formatCurrency(Number(event.recognizedSalesAmount)),
+    ]);
     if (report === 'purchases') return (apiPurchaseReport?.events || []).map((event) => [
       normalizeDate(event.date),
       normalizeDate(event.purchaseDate),
@@ -170,8 +157,8 @@ export const ReportsProfitView: React.FC = () => {
       return newestFirst.flatMap((invoice: any) => (invoice.items || []).map((item: any) => [normalizeDate(invoice.date), item.productName, item.quantity, formatCurrency(Number(item.saleAmount)), formatCurrency(Number(item.purchaseRate)), item.costBasis === 'VERIFIED_BATCH' ? 'Verified batch' : 'Legacy estimate', formatCurrency(Number(item.profit))]));
     }
     if (report === 'profit') return [];
-    const reportSales = (apiSalesReport?.days || (salesInvoices || []).map((s: any) => ({ date: normalizeDate(s.date), sales: s.total })))
-      .map((sale: any) => ({ date: normalizeDate(sale.date), amount: Number(sale.sales) || 0 }));
+    const reportSales = (apiProfit?.daily || [])
+      .map((sale: any) => ({ date: normalizeDate(sale.date), amount: Number(sale.settledSales) || 0 }));
     const reportExpenses = (apiExpenseReport?.days || []).map((expense: any) => ({ date: expense.date, amount: Number(expense.total) || 0 }));
     const profitByDate = new Map<string, number>();
     for (const day of apiProfit?.daily || []) profitByDate.set(normalizeDate(day.date), Number(day.netProfit) || 0);
@@ -186,15 +173,19 @@ export const ReportsProfitView: React.FC = () => {
       const dayProfit = apiProfit ? (profitByDate.get(date) ?? 0) : null;
       return [date, formatCurrency(daySales), formatCurrency(dayExpense), dayProfit === null ? '—' : formatCurrency(dayProfit)];
     });
-  }, [report, rangedPurchases, rangedExpenses, products, creditBills, totalSales, totalExpenses, apiProfit, apiSalesReport, apiExpenseReport, apiPurchaseReport, salesInvoices]);
+  }, [report, rangedPurchases, rangedExpenses, products, creditBills, totalExpenses, apiProfit, apiExpenseReport, apiPurchaseReport]);
   const reportPageCount = Math.max(1, Math.ceil(reportRows.length / DEFAULT_PAGE_SIZE));
   const safeReportPage = Math.min(reportPage, reportPageCount);
   const pageReportRows = getPageRecords(reportRows, safeReportPage);
   const reportRange = getPaginationRange(reportRows.length, safeReportPage);
   useEffect(() => { setReportPage(1); }, [report, from, to]);
   useEffect(() => { if (reportPage > reportPageCount) setReportPage(reportPageCount); }, [reportPage, reportPageCount]);
-  const columns = report === 'sales' ? ['Date', 'Bill', 'Customer', 'Payment', 'Total (INR)'] : report === 'purchases' ? ['Activity date', 'Purchase date', 'Activity', 'Purchase reference', 'Supplier', 'Original amount (INR)', 'Cancellation reversal (INR)', 'Net effect (INR)', 'Status', 'Cancellation date'] : report === 'stock' ? ['SKU', 'Product', 'Batch', 'Unit', 'Available', 'Selling rate (INR)', 'Status'] : report === 'outstanding' ? ['Party type', 'Party', 'Reference', 'Due date', 'Outstanding (INR)', 'Status'] : report === 'profit' ? ['Date', 'Product', 'Quantity', 'Sale (INR)', 'Purchase rate (INR)', 'Cost basis', 'Profit (INR)'] : ['Date', 'Sales (INR)', 'Expenses (INR)', 'Net (INR)'];
+  const columns = report === 'sales' ? ['Recognition date', 'Bill / activity', 'Customer', 'Payment / activity', 'Net sales (INR)'] : report === 'purchases' ? ['Activity date', 'Purchase date', 'Activity', 'Purchase reference', 'Supplier', 'Original amount (INR)', 'Cancellation reversal (INR)', 'Net effect (INR)', 'Status', 'Cancellation date'] : report === 'stock' ? ['SKU', 'Product', 'Batch', 'Unit', 'Available', 'Selling rate (INR)', 'Status'] : report === 'outstanding' ? ['Party type', 'Party', 'Reference', 'Due date', 'Outstanding (INR)', 'Status'] : report === 'profit' ? ['Date', 'Product', 'Quantity', 'Sale (INR)', 'Purchase rate (INR)', 'Cost basis', 'Profit (INR)'] : ['Date', 'Net sales (INR)', 'Expenses (INR)', 'Net (INR)'];
   const exportCsv = () => {
+    if (['daily', 'sales', 'profit'].includes(report) && !apiProfit) {
+      showToast('Net sales report is not ready to export.', 'error');
+      return;
+    }
     if (report === 'purchases' && !apiPurchaseReport) {
       showToast(purchaseReportError || 'Purchase report is not ready to export.', 'error');
       return;
@@ -227,7 +218,7 @@ export const ReportsProfitView: React.FC = () => {
         {(report === 'daily' || report === 'profit') && (
           <section className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
             {([
-              ['Net sales', Math.max(0, displayedNetSales), ShoppingCart],
+              ['Net Sales', Math.max(0, displayedNetSales), ShoppingCart],
               ['Purchases', postedPurchases, Package],
               ['Expenses', Math.max(0, displayedExpenses), Wallet],
               ['Net profit', Math.max(0, displayedNetProfit), TrendingUp],
@@ -236,7 +227,9 @@ export const ReportsProfitView: React.FC = () => {
                 <Icon aria-hidden="true" size={76} strokeWidth={1.5} className="pointer-events-none absolute -bottom-3 -right-2 -z-10 text-[#77736d] opacity-[0.09]" />
                 <div className="relative text-sm font-medium text-[#77736d]">{label}</div>
                 <div className="relative mt-2 text-2xl font-bold tracking-tight text-[#262522]">
-                  {report === 'daily' && label === 'Net profit' && !profitTotals
+                  {(report === 'daily' || report === 'profit') && label === 'Net Sales' && !profitTotals
+                    ? profitLoading ? <LoaderOne /> : '—'
+                    : report === 'daily' && label === 'Net profit' && !profitTotals
                     ? profitLoading ? <LoaderOne /> : '—'
                     : label === 'Purchases' && purchaseReportLoading
                       ? <LoaderOne />
@@ -272,7 +265,7 @@ export const ReportsProfitView: React.FC = () => {
             <table className="w-full min-w-[680px] text-left">
               <thead><tr className="h-11 bg-[#f6f5f2] text-xs font-bold uppercase tracking-wide text-[#6d685f]">{columns.map(col => <th key={col} className="whitespace-nowrap px-4 py-3">{col}</th>)}</tr></thead>
               <tbody className="divide-y divide-[#efede8] text-sm text-[#272727]">
-                {(profitLoading || salesLoading || expenseLoading || (report === 'purchases' && purchaseReportLoading)) ? (
+                {(profitLoading || expenseLoading || (report === 'purchases' && purchaseReportLoading)) ? (
                   <tr><td colSpan={columns.length} className="px-4 py-14 text-center"><LoaderOne /></td></tr>
                 ) : report === 'purchases' && purchaseReportError ? (
                   <tr><td colSpan={columns.length} className="px-4 py-14 text-center text-sm text-red-700">Purchase report could not be loaded: {purchaseReportError}</td></tr>
