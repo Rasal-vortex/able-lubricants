@@ -89,6 +89,27 @@ const SALES_RETURN_REASON_PRESETS = [
   'Other',
 ] as const;
 const formatPaymentAmount = (amount: number) => new Intl.NumberFormat('en-IN', { maximumFractionDigits: 2 }).format(Number(amount) || 0);
+type RegisterTender = NonNullable<SaleRecord['paymentTenders']>[number];
+const aggregatePaymentTenders = (tenders: readonly RegisterTender[]) => {
+  const totals = new Map<RegisterTender['method'], { amount: number; couponCodes: Set<string> }>();
+  tenders.forEach(({ method, amount, notes }) => {
+    const total = totals.get(method) || { amount: 0, couponCodes: new Set<string>() };
+    total.amount += Number(amount) || 0;
+    const code = method === 'COUPON' ? notes?.match(/^Coupon code: (.+)$/)?.[1] : undefined;
+    if (code) total.couponCodes.add(code);
+    totals.set(method, total);
+  });
+  return [...totals].map(([method, value]) => ({ method, amount: value.amount, couponCodes: [...value.couponCodes] }));
+};
+const paymentMethodLabel = (method: RegisterTender['method']) => ({
+  CASH: 'Cash',
+  UPI: 'UPI',
+  CREDIT: 'Credit',
+  COUPON: 'Coupon',
+  STORE_CREDIT: 'Store Credit',
+  BANK: 'Bank',
+  OTHER: 'Other',
+}[method]);
 
 const localDate = (date: Date) => {
   const local = new Date(date.getTime() - date.getTimezoneOffset() * 60000);
@@ -410,11 +431,9 @@ export const DailySalesManagementView: React.FC = () => {
         ];
         const couponAmount = paymentTenders.reduce((sum: number, payment: any) =>
           String(payment.method).toUpperCase() === 'COUPON' ? sum + (Number(payment.amount) || 0) : sum, 0);
-        const paymentBreakdown = paymentTenders.map((payment: any) => {
-          const method = payment.method === 'COUPON' ? 'Coupon' : payment.method === 'STORE_CREDIT' ? 'Store Credit' : payment.method === 'CREDIT' ? 'Credit' : payment.method === 'UPI' ? 'UPI' : 'Cash';
-          const code = method === 'Coupon' ? payment.notes?.match(/^Coupon code: (.+)$/)?.[1] : undefined;
-          return `${method}${code ? ` ${code}` : ''} ${formatPaymentAmount(Number(payment.amount))}`;
-        }).join(' · ');
+        const paymentBreakdown = aggregatePaymentTenders(paymentTenders as RegisterTender[])
+          .map(({ method, amount, couponCodes }) => `${paymentMethodLabel(method)}${couponCodes.length ? ` ${couponCodes.join(', ')}` : ''} ${formatPaymentAmount(amount)}`)
+          .join(' · ');
         const paymentDate = paymentsOnDate[0]?.date || invoice.billDate;
         const itemsList = products.flatMap((product: any) => {
           const soldQuantity = Number(product.displayQuantity ?? product.quantity) || 0;
@@ -474,10 +493,9 @@ export const DailySalesManagementView: React.FC = () => {
           });
           if (completedRefundAmount > 0) refundsIncludedInInvoiceRows.add(saleId);
         } else if (paymentsOnDate.length > 0) {
-          const methodLabel = paymentTenders.map((payment: any) => {
-            const method = String(payment.method || '').toUpperCase();
-            return method === 'STORE_CREDIT' ? 'Store Credit' : method === 'COUPON' ? 'Coupon' : method === 'CREDIT' ? 'Credit' : method;
-          }).join(' · ');
+          const methodLabel = aggregatePaymentTenders(paymentTenders as RegisterTender[])
+            .map(({ method }) => paymentMethodLabel(method))
+            .join(' · ');
           rows.push({
             id: `credit-repayment-${saleId || invoice.invoiceNumber}-${report.date}`,
             saleId: saleId || undefined,
@@ -490,7 +508,7 @@ export const DailySalesManagementView: React.FC = () => {
             customerType: 'registered',
             itemsCount: 0,
             itemsList: `Credit repayment · ${methodLabel}`,
-            paymentMode: `Credit settlement · ${paymentBreakdown}` as any,
+            paymentMode: `Credit repayment · ${paymentBreakdown}` as any,
             paymentTenders,
             amount: paymentsReceived - completedRefundAmount,
             couponAmount,
@@ -926,7 +944,7 @@ console.log(pageSales,"pageSales");
           return `<tr><td class="item"><strong>${escapeHtml(item.name)}</strong><small>${escapeHtml(quantity)}</small></td><td class="number">${escapeHtml(formatCurrency(lineTotal))}</td></tr>`;
         }).join('')
       : `<tr><td colspan="2">${escapeHtml(sale.itemsList || 'Item details unavailable')}</td></tr>`;
-    const isSettlement = sale.paymentMode.includes('Credit settlement');
+    const isSettlement = Boolean(sale.isCreditRepayment);
     const hasNamedCustomer = Boolean(sale.customerName?.trim()) && !/walk[- ]in/i.test(sale.customerName);
     const balanceDue = Math.max(0, billTotal - paidAmount);
     const itemCount = Math.max(1, lineItems.length);
@@ -974,7 +992,7 @@ console.log(pageSales,"pageSales");
   const handleExportDaySheet = () => {
     const salesRows = [
       ['Date & Time', 'Bill Number', 'Customer', 'Product', 'Net Collection (INR)', 'Net Sales (INR)', 'Bill Total (INR)', 'Discount Given (INR)', 'Payment Mode'],
-      ...filteredSales.map((sale) => [formatSaleDateTime(sale.dateTime), sale.billNumber, sale.customerName, sale.itemsList, formatCurrency(sale.amount), formatCurrency(sale.netSalesAmount ?? sale.billTotal ?? 0), sale.paymentMode.includes('Credit settlement') && sale.billTotal !== undefined ? formatCurrency(sale.billTotal) : '', (sale.discountAmount || 0) > 0 ? formatCurrency(sale.discountAmount || 0) : '', sale.paymentMode]),
+      ...filteredSales.map((sale) => [formatSaleDateTime(sale.dateTime), sale.billNumber, sale.customerName, sale.itemsList, formatCurrency(sale.amount), formatCurrency(sale.netSalesAmount ?? sale.billTotal ?? 0), sale.isCreditRepayment && sale.billTotal !== undefined ? formatCurrency(sale.billTotal) : '', (sale.discountAmount || 0) > 0 ? formatCurrency(sale.discountAmount || 0) : '', sale.paymentMode]),
     ];
     const expenseRows = [
       [],
@@ -1108,7 +1126,7 @@ console.log(pageSales,"pageSales");
                         </span>
                       )}
                       {(item.couponAmount || 0) > 0 && <span className="mt-1 block text-[11px] font-medium text-[#5940a5]">Coupon {formatCurrency(item.couponAmount || 0)}</span>}
-                      {item.paymentMode.includes('Credit settlement') && item.billTotal !== undefined && (
+                      {item.isCreditRepayment && item.billTotal !== undefined && (
                         <span className="mt-1 block text-[11px] font-medium text-[#68645e]">
                           Bill total {formatCurrency(item.billTotal)}
                         </span>
@@ -1116,20 +1134,15 @@ console.log(pageSales,"pageSales");
                     </td>
                     <td className="px-4 py-2">
                       <div className="flex max-w-[290px] flex-wrap justify-center gap-1.5">
-                        {(item.paymentTenders || []).map((tender, index) => {
-                          const method = tender.method === 'STORE_CREDIT' ? 'Store Credit'
-                            : tender.method === 'CREDIT' ? 'Credit'
-                              : tender.method === 'COUPON' ? 'Coupon'
-                                : tender.method === 'UPI' ? 'UPI'
-                                  : tender.method === 'BANK' ? 'Bank'
-                                    : tender.method === 'OTHER' ? 'Other' : 'Cash';
+                        {aggregatePaymentTenders(item.paymentTenders || []).map((tender) => {
+                          const method = paymentMethodLabel(tender.method);
                           const tone = tender.method === 'UPI' ? 'bg-[#eee9ff] text-[#5940a5]'
                             : tender.method === 'CREDIT' ? 'bg-[#fff2d5] text-[#805600]'
                               : tender.method === 'STORE_CREDIT' ? 'bg-[#eaf5ed] text-[#376449]'
                                 : tender.method === 'COUPON' ? 'bg-[#f1efff] text-[#5940a5]'
                                   : 'bg-[#f0f0ed] text-[#45443f]';
-                          return <span key={`${tender.method}-${index}`} className={`inline-flex items-center rounded-md px-2 py-1 text-[11px] font-semibold ${tone}`}>
-                            {item.isCollectionAdjustment ? 'Refund · ' : item.paymentMode.includes('Credit settlement') ? 'Credit settlement · ' : ''}{method} {formatCurrency(tender.amount)}
+                          return <span key={tender.method} className={`inline-flex items-center rounded-md px-2 py-1 text-[11px] font-semibold ${tone}`}>
+                            {item.isCollectionAdjustment ? 'Refund · ' : item.isCreditRepayment ? 'Credit repayment · ' : ''}{method}{tender.couponCodes.length ? ` ${tender.couponCodes.join(', ')}` : ''} {formatCurrency(tender.amount)}
                           </span>;
                         })}
                         {!(item.paymentTenders || []).length && <span className="text-xs text-[#77736d]">No payment recorded</span>}
@@ -1349,7 +1362,7 @@ console.log(pageSales,"pageSales");
             <thead><tr><th>Date &amp; time</th><th>Bill number</th><th>Product name</th><th>Net collection</th><th>Bill total (₹)</th><th>Discount given (₹)</th><th>Payment mode</th></tr></thead>
             <tbody>
               {filteredSales.map((sale) => <tr key={sale.id}>
-                <td>{formatSaleDateTime(sale.dateTime)}</td><td>{sale.billNumber}</td><td style={{ whiteSpace: 'pre-line' }}>{sale.itemsList}</td><td>{formatCurrency(sale.amount)}{(sale.couponAmount || 0) > 0 && <small style={{ display: 'block', color: '#5940a5' }}>Coupon {formatCurrency(sale.couponAmount || 0)}</small>}</td><td>{sale.paymentMode.includes('Credit settlement') && sale.billTotal !== undefined ? formatCurrency(sale.billTotal) : '—'}</td><td>{(sale.discountAmount || 0) > 0 ? formatCurrency(sale.discountAmount || 0) : '—'}</td><td>{sale.paymentMode}</td>
+                <td>{formatSaleDateTime(sale.dateTime)}</td><td>{sale.billNumber}</td><td style={{ whiteSpace: 'pre-line' }}>{sale.itemsList}</td><td>{formatCurrency(sale.amount)}{(sale.couponAmount || 0) > 0 && <small style={{ display: 'block', color: '#5940a5' }}>Coupon {formatCurrency(sale.couponAmount || 0)}</small>}</td><td>{sale.isCreditRepayment && sale.billTotal !== undefined ? formatCurrency(sale.billTotal) : '—'}</td><td>{(sale.discountAmount || 0) > 0 ? formatCurrency(sale.discountAmount || 0) : '—'}</td><td>{sale.paymentMode}</td>
               </tr>)}
               {filteredSales.length === 0 && <tr><td colSpan={7} className="register-print-empty">No sales in this range.</td></tr>}
               {matchingSales.length > 0 && <tr><td colSpan={3}><strong>Net collection total</strong></td><td><strong>{formatCurrency(printPaymentsTotal)}</strong></td><td /><td /><td /></tr>}
