@@ -3,7 +3,7 @@ import { motion } from "motion/react";
 import { useApp } from "../context/AppContext";
 import { PurchaseLineItem } from "../types";
 import { formatCurrency } from "../utils/currency";
-import { getSupplierLedgerReport, SupplierPaymentMethod } from "../services/api";
+import { SupplierPaymentMethod } from "../services/api";
 import { UnitEditorModal } from "../components/UnitEditorModal";
 import { NumericTextInput } from "../components/ui/NumericTextInput";
 import { isUnitQuantityInputValid, isUnitQuantityValid } from "../utils/unitQuantity";
@@ -33,17 +33,12 @@ export const PurchaseBillEntryView: React.FC = () => {
     addProduct,
     addPurchaseBill,
     showToast,
-    authSession,
   } = useApp();
   const [partyName, setPartyName] = useState(suppliers[0]?.name || "");
   const [billNumber, setBillNumber] = useState(makeNumber);
   const [invoiceDate, setInvoiceDate] = useState(localIso);
   const [remarks, setRemarks] = useState("");
   const [amountPaid, setAmountPaid] = useState("");
-  const [supplierCreditInfo, setSupplierCreditInfo] = useState<{ supplierId: string; available: number; existingOutstanding: number } | null>(null);
-  const [supplierCreditLoading, setSupplierCreditLoading] = useState(false);
-  const [supplierCreditError, setSupplierCreditError] = useState("");
-  const [supplierCreditRefresh, setSupplierCreditRefresh] = useState(0);
   const [paymentMethod, setPaymentMethod] = useState<SupplierPaymentMethod>("CASH");
   const [saving, setSaving] = useState(false);
   const purchaseRequestKey = useRef(crypto.randomUUID());
@@ -111,47 +106,16 @@ export const PurchaseBillEntryView: React.FC = () => {
   const [catalogModal, setCatalogModal] = useState<"brand" | null>(null);
   const [catalogName, setCatalogName] = useState("");
   const [catalogSaving, setCatalogSaving] = useState(false);
-  const selectedSupplier = suppliers.find((supplier) => supplier.name === partyName);
-  useEffect(() => {
-    if (!authSession || !selectedSupplier) {
-      setSupplierCreditInfo(null);
-      setSupplierCreditLoading(false);
-      setSupplierCreditError("");
-      return;
-    }
-    let active = true;
-    setSupplierCreditInfo(null);
-    setSupplierCreditLoading(true);
-    setSupplierCreditError("");
-    getSupplierLedgerReport(authSession.token, selectedSupplier.id)
-      .then((ledger) => {
-        if (active) setSupplierCreditInfo({
-          supplierId: selectedSupplier.id,
-          available: Number(ledger.totals?.supplierCredit) || 0,
-          existingOutstanding: (ledger.purchases || []).filter((purchase: { status?: string }) => purchase.status === "POSTED")
-            .reduce((sum: number, purchase: { outstanding?: string | number }) => sum + (Number(purchase.outstanding) || 0), 0),
-        });
-      })
-      .catch((error) => {
-        if (active) setSupplierCreditError(error instanceof Error ? error.message : "Could not check supplier credit.");
-      })
-      .finally(() => { if (active) setSupplierCreditLoading(false); });
-    return () => { active = false; };
-  }, [authSession, selectedSupplier?.id, supplierCreditRefresh]);
   const [unitEditorOpen, setUnitEditorOpen] = useState(false);
   const subtotal = items.reduce(
     (sum, item) => sum + item.quantity * item.purchaseRate,
     0,
   );
   const totalAmount = subtotal;
-  const supplierCreditReady = Boolean(selectedSupplier && supplierCreditInfo?.supplierId === selectedSupplier.id && !supplierCreditLoading && !supplierCreditError);
-  const supplierCreditAvailable = supplierCreditReady ? supplierCreditInfo?.available || 0 : 0;
-  const supplierCreditRemainingAfterOlderBills = Math.max(0, supplierCreditAvailable - (supplierCreditInfo?.existingOutstanding || 0));
   const enteredAmountPaid = Number(amountPaid);
   const paymentExceedsTotal = amountPaid !== "" && Number.isFinite(enteredAmountPaid) && enteredAmountPaid > totalAmount;
   const paid = Number.isFinite(enteredAmountPaid) ? Math.max(0, enteredAmountPaid) : 0;
-  const supplierCreditApplied = Math.min(Math.max(0, totalAmount - paid), supplierCreditRemainingAfterOlderBills);
-  const dueAfterSupplierCredit = Math.max(0, totalAmount - paid - supplierCreditApplied);
+  const balanceDue = Math.max(0, totalAmount - paid);
 
   const updateProduct = (id: string, productId: string) => {
     const product = products.find((p) => p.id === productId);
@@ -169,7 +133,7 @@ export const PurchaseBillEntryView: React.FC = () => {
               unit: product?.unit || "",
               sellingPrice: product?.sellingPrice || 0,
               purchaseRate: product?.purchaseRate || 0,
-              mrp: product?.mrp > 0 ? product.mrp : null,
+              mrp: product?.mrp != null && product.mrp > 0 ? product.mrp : null,
               totalAmount: (product?.purchaseRate || 0) * item.quantity,
             }
           : item,
@@ -311,10 +275,6 @@ export const PurchaseBillEntryView: React.FC = () => {
       showToast("Add a supplier before recording a purchase.", "error");
       return;
     }
-    if (!supplierCreditReady) {
-      showToast(supplierCreditError || "Wait for the supplier credit check before saving.", "error");
-      return;
-    }
     const invalidQuantityDraft = items.some((item) => {
       const draft = quantityDrafts[item.id];
       const allowsDecimals = products.find((product) => product.id === item.productId)?.unitAllowsDecimals ?? false;
@@ -382,7 +342,7 @@ export const PurchaseBillEntryView: React.FC = () => {
           taxShipping: 0,
           totalAmount,
           amountPaid: paid,
-          outstandingBalance: Math.max(0, totalAmount - supplierCreditApplied - paid),
+          outstandingBalance: balanceDue,
           remarks: remarks.trim(),
         },
         paymentMethod,
@@ -605,20 +565,14 @@ export const PurchaseBillEntryView: React.FC = () => {
                   <input value={remarks} onChange={(e) => setRemarks(e.target.value)} className="h-11 rounded-lg border border-[#e8e4dd] bg-[#f8f7f4] px-3 text-[#272727] outline-none transition focus:border-[#c58a00] focus:bg-white focus:ring-2 focus:ring-[#f5e7c3]" placeholder="Supplier note" />
                 </label>
               </div>
-              {supplierCreditLoading && <p className="text-xs text-[#77736d]">Checking supplier credit…</p>}
-              {supplierCreditError && <p role="alert" className="text-xs text-red-700">Could not check supplier credit. <button type="button" onClick={() => setSupplierCreditRefresh((value) => value + 1)} className="font-semibold underline">Try again</button></p>}
             </section>
 
             <section className="flex flex-col rounded-2xl border border-[#f0dfb4] bg-[#fff9ec] p-4 shadow-[0_3px_12px_rgba(37,27,12,.06)] md:p-5">
               <h2 className="mb-4 flex h-9 items-center gap-2 text-lg font-bold text-[#272727]"><span className="flex w-9 items-center justify-center text-[#9c6a00]"><span className="material-symbols-outlined">receipt_long</span></span>Summary</h2>
               <div className="flex justify-between py-1 text-sm text-[#514a3d]"><span>Invoice total</span><strong className="text-[#272727]">{formatCurrency(totalAmount)}</strong></div>
               <div className="flex justify-between py-1 text-sm text-[#514a3d]"><span>Amount paid</span><strong className="text-[#272727]">{formatCurrency(paid)}</strong></div>
-              <div className="my-2 space-y-1 rounded-lg bg-[#f1f6ef] px-3 py-2 text-xs text-[#4c6b45]">
-                <div className="flex justify-between gap-3"><span>Available supplier credit</span><strong className="shrink-0">{supplierCreditReady ? formatCurrency(supplierCreditAvailable) : supplierCreditLoading ? "Checking…" : supplierCreditError ? "Unavailable" : "—"}</strong></div>
-                <div className="flex justify-between gap-3"><span>Credit applied to this bill (estimate)</span><strong className="shrink-0">{supplierCreditReady ? `−${formatCurrency(supplierCreditApplied)}` : "—"}</strong></div>
-              </div>
-              <div className="mt-2 flex justify-between border-t border-[#eadfc4] py-3 text-base font-bold"><span className="text-[#9c6a00]">Balance due</span><strong className="text-[#9c6a00]">{formatCurrency(dueAfterSupplierCredit)}</strong></div>
-              <button type="submit" disabled={saving || paymentExceedsTotal || !supplierCreditReady} className="mt-auto flex h-12 w-full items-center justify-center gap-2 rounded-lg bg-[#ffe078] px-5 font-bold text-[#332711] shadow-sm transition hover:bg-[#ffd64d] focus:outline-none focus:ring-2 focus:ring-[#e8c64e] disabled:cursor-not-allowed disabled:opacity-60"><span className="material-symbols-outlined">save</span>{saving ? "Saving purchase…" : "Save purchase"}</button>
+              <div className="mt-2 flex justify-between border-t border-[#eadfc4] py-3 text-base font-bold"><span className="text-[#9c6a00]">Balance due</span><strong className="text-[#9c6a00]">{formatCurrency(balanceDue)}</strong></div>
+              <button type="submit" disabled={saving || paymentExceedsTotal} className="mt-auto flex h-12 w-full items-center justify-center gap-2 rounded-lg bg-[#ffe078] px-5 font-bold text-[#332711] shadow-sm transition hover:bg-[#ffd64d] focus:outline-none focus:ring-2 focus:ring-[#e8c64e] disabled:cursor-not-allowed disabled:opacity-60"><span className="material-symbols-outlined">save</span>{saving ? "Saving purchase…" : "Save purchase"}</button>
             </section>
           </div>
         </form>
@@ -635,7 +589,6 @@ export const PurchaseBillEntryView: React.FC = () => {
                     "Items",
                     "Total",
                     "Paid",
-                    "Credit applied",
                     "Balance",
                     "Status",
                   ].map((h) => (
@@ -671,9 +624,6 @@ export const PurchaseBillEntryView: React.FC = () => {
                       {formatCurrency(p.amountPaid || 0)}
                     </td>
                     <td className="px-4 py-3">
-                      {formatCurrency(p.supplierCreditApplied || 0)}
-                    </td>
-                    <td className="px-4 py-3">
                       {formatCurrency(p.outstandingBalance || 0)}
                     </td>
                     <td className="px-4 py-3">
@@ -684,7 +634,7 @@ export const PurchaseBillEntryView: React.FC = () => {
                 {!filtered.length && (
                   <tr>
                     <td
-                      colSpan={9}
+                      colSpan={8}
                       className="px-4 py-12 text-center text-[#77736d]"
                     >
                       {historyMode === "cancelled" ? "No cancelled purchases found." : "No purchases found."}

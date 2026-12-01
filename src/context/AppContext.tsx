@@ -179,6 +179,22 @@ const mapSupplierLedgerReports = (ledgers: any[]) => {
         outstandingBalance: outstanding,
         transactionType: 'PAYMENTS',
         paymentMode: toPaymentMethodLabel(payment.method) || payment.method,
+        receiptNumber: payment.receiptNumber ?? null,
+        partyType: 'supplier',
+      }));
+      (purchase.reallocations || []).forEach((allocation: any) => ledgerRows.push({
+        id: allocation.id,
+        supplierId: ledger.supplier?.id,
+        partyName: ledger.supplier?.name || '',
+        invoiceNumber,
+        invoiceDate: String(purchase.date || '').slice(0, 10),
+        billAmount: 0,
+        paymentDate: String(allocation.date || '').slice(0, 10),
+        amountPaid: Number(allocation.amount) || 0,
+        outstandingBalance: outstanding,
+        transactionType: 'PAYMENTS',
+        paymentMode: `Reallocated ${toPaymentMethodLabel(allocation.method) || allocation.method}`,
+        receiptNumber: allocation.receiptNumber ?? null,
         partyType: 'supplier',
       }));
     }
@@ -332,7 +348,7 @@ interface AppContextType {
   // Purchase Bills
   purchases: PurchaseBill[];
   addPurchaseBill: (bill: Omit<PurchaseBill, 'id'>, paymentMethod: SupplierPaymentMethod, idempotencyKey: string) => Promise<boolean>;
-  cancelPurchaseBill: (id: string, input: { idempotencyKey: string; reason: string; paymentGroupDecisions: SupplierPaymentGroupDecision[]; refundNow: Array<{ originalPaymentId: string; amount: number; method: 'CASH' | 'UPI' | 'BANK' | 'OTHER'; reference?: string }>; refundPending: Array<{ originalPaymentId: string; amount: number }>; refundDate?: string }) => Promise<boolean>;
+  cancelPurchaseBill: (id: string, input: { idempotencyKey: string; previewToken: string; reason: string; paymentGroupDecisions: SupplierPaymentGroupDecision[]; refundNow: Array<{ originalPaymentId: string; amount: number; method: 'CASH' | 'UPI' | 'BANK' | 'OTHER'; reference?: string }>; refundPending: Array<{ originalPaymentId: string; amount: number }>; refundDate?: string }) => Promise<boolean>;
   settleSupplierRefund: (id: string, input: { idempotencyKey: string; settledAt?: string; refunds: Array<{ originalPaymentId: string; amount: number; method: 'CASH' | 'UPI' | 'BANK' | 'OTHER'; reference?: string }> }) => Promise<boolean>;
 
   // Party Ledger
@@ -1450,11 +1466,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
 
     const refreshed = await refreshSupplierFinancials(supplier.id);
-    showToast(`Purchase invoice ${newPurchase.invoiceNumber} saved${amountPaid > 0 ? ' with its initial payment' : ''}.${!refreshed ? ' The supplier ledger could not refresh; reload it to see any credit reallocations.' : ''}`);
+    showToast(`Purchase invoice ${newPurchase.invoiceNumber} saved${amountPaid > 0 ? ' with its initial payment' : ''}.${!refreshed ? ' The supplier ledger could not refresh; reload it to see any payment reallocations.' : ''}`);
     return true;
   };
 
-  const cancelPurchaseBill = async (id: string, input: { idempotencyKey: string; reason: string; paymentGroupDecisions: SupplierPaymentGroupDecision[]; refundNow: Array<{ originalPaymentId: string; amount: number; method: 'CASH' | 'UPI' | 'BANK' | 'OTHER'; reference?: string }>; refundPending: Array<{ originalPaymentId: string; amount: number }>; refundDate?: string }): Promise<boolean> => {
+  const cancelPurchaseBill = async (id: string, input: { idempotencyKey: string; previewToken: string; reason: string; paymentGroupDecisions: SupplierPaymentGroupDecision[]; refundNow: Array<{ originalPaymentId: string; amount: number; method: 'CASH' | 'UPI' | 'BANK' | 'OTHER'; reference?: string }>; refundPending: Array<{ originalPaymentId: string; amount: number }>; refundDate?: string }): Promise<boolean> => {
     if (!authSession) {
       showToast('Sign in before cancelling a purchase.', 'error');
       return false;

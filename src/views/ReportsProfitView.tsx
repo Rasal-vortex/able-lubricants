@@ -234,7 +234,7 @@ export const ReportsProfitView: React.FC = () => {
                     : label === 'Purchases' && purchaseReportLoading
                       ? <LoaderOne />
                       : label === 'Purchases' && purchaseReportError
-                        ? 'Unavailable'
+                        ? '—'
                         : label === 'Purchases' && (!apiPurchaseReport || postedPurchases === null)
                           ? '—'
                           : report === 'daily' && label === 'Expenses' && !apiExpenseReport
@@ -248,7 +248,6 @@ export const ReportsProfitView: React.FC = () => {
                         formatter={(amount) => formatCurrency(value !== null && Number.isInteger(value) ? Math.round(amount) : Number(amount.toFixed(2)))}
                       />}
                 </div>
-                {label === 'Purchases' && purchaseReportError && <div className="relative mt-1 text-xs text-red-700">Purchase totals could not be loaded.</div>}
               </div>
             ))}
           </section>

@@ -219,6 +219,7 @@ export interface PartyLedgerEntry {
   outstandingBalance: number;
   transactionType: 'INVOICES' | 'PAYMENTS' | 'CANCELLATIONS';
   paymentMode?: string;
+  receiptNumber?: string | null;
   partyType: 'customer' | 'supplier';
 }
 

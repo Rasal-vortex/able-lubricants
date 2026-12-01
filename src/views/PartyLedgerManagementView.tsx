@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { AlertTriangle, Building2, CircleAlert, CreditCard, FileText, Info, LoaderCircle, LockKeyhole, MoreHorizontal, Pencil, Plus, Printer, Wallet, X } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { createSupplierPaymentRequest, getSupplierLedgerReport, type SupplierPaymentGroupDecision, type SupplierPaymentGroupDecisionIdentity } from '../services/api';
+import { createSupplierPaymentRequest, getSupplierLedgerReport, previewPurchaseCancellationRequest, type ApiPurchaseCancellationPreview, type SupplierPaymentGroupDecision, type SupplierPaymentGroupDecisionIdentity } from '../services/api';
 import { NumericTextInput } from '../components/ui/NumericTextInput';
 import LoaderOne from '../components/ui/loader-one';
 import { formatCurrency } from '../utils/currency';
@@ -53,6 +53,7 @@ type SupplierLedgerPurchase = {
   } | null;
   items: Array<{
     id: string;
+    productId?: string;
     productName: string;
     quantity: string | number;
     unitName?: string | null;
@@ -69,6 +70,18 @@ type SupplierLedgerPurchase = {
     reversedAmount?: string | number;
     reversalHistory?: Array<{ amount: string | number; reason: string; date: string }>;
     transferDecisions?: Array<{ wasTransferred: boolean; cancellationPurchaseId: string; decidedAt: string }>;
+  }>;
+  reallocations: Array<{
+    id: string;
+    sourcePurchaseId: string;
+    originalPaymentId: string;
+    predecessorReallocationId?: string | null;
+    amount: string | number;
+    reversedAmount: string | number;
+    date: string;
+    method: string;
+    paymentGroupId?: string | null;
+    receiptNumber?: string | null;
   }>;
 };
 
@@ -209,9 +222,8 @@ export const PartyLedgerManagementView: React.FC = () => {
   const [eligibilityDetailsTarget, setEligibilityDetailsTarget] = useState<SupplierLedgerPurchase | null>(null);
   const [cancelReason, setCancelReason] = useState('');
   const [paymentGroupDecisions, setPaymentGroupDecisions] = useState<Record<string, boolean | undefined>>({});
-  const [refundHandlingEnabled, setRefundHandlingEnabled] = useState(false);
-  const [cancelRefundInputs, setCancelRefundInputs] = useState<Record<string, { amount: string; pendingAmount: string; method: 'CASH' | 'UPI' | 'BANK' | 'OTHER'; reference: string }>>({});
-  const [cancelRefundDate, setCancelRefundDate] = useState(localToday);
+  const [cancellationPreview, setCancellationPreview] = useState<ApiPurchaseCancellationPreview | null>(null);
+  const [loadingCancellationPreview, setLoadingCancellationPreview] = useState(false);
   const [cancellingPurchaseId, setCancellingPurchaseId] = useState<string | null>(null);
   const cancellingPurchaseIdRef = useRef<string | null>(null);
   const cancelIdempotencyKey = useRef(crypto.randomUUID());
@@ -220,7 +232,6 @@ export const PartyLedgerManagementView: React.FC = () => {
   const [settlementDate, setSettlementDate] = useState(localToday);
   const [savingRefundSettlement, setSavingRefundSettlement] = useState(false);
   const settlementIdempotencyKey = useRef(crypto.randomUUID());
-
   useEffect(() => {
     if (!deactivateTarget) return;
     const previousOverflow = document.body.style.overflow;
@@ -263,12 +274,6 @@ export const PartyLedgerManagementView: React.FC = () => {
   const safePurchasePage = Math.min(purchasePage, purchasePageCount);
   const pageLedgerPurchases = getPageRecords(newestFirstPurchases, safePurchasePage);
   const purchaseRange = getPaginationRange(newestFirstPurchases.length, safePurchasePage);
-  const cancellationPaidAmount = cancelTarget?.payments.reduce((total, payment) => total + Math.max(0, (Number(payment.amount) || 0) - (Number(payment.reversedAmount) || 0)), 0) ?? 0;
-  const cancellationRefundNow = Object.values(cancelRefundInputs).reduce((total, entry) => total + (Number(entry.amount) || 0), 0);
-  const cancellationRefundPending = Object.values(cancelRefundInputs).reduce((total, entry) => total + (Number(entry.pendingAmount) || 0), 0);
-  const cancellationRefundInvalid = refundHandlingEnabled && (Boolean(cancelTarget?.payments.some((payment) =>
-    (Number(cancelRefundInputs[payment.id]?.amount) || 0) + (Number(cancelRefundInputs[payment.id]?.pendingAmount) || 0) > Math.max(0, (Number(payment.amount) || 0) - (Number(payment.reversedAmount) || 0)) + 0.000001,
-  )) || cancellationRefundNow + cancellationRefundPending > cancellationPaidAmount + 0.000001);
   const cancellationPaymentGroups: CancellationPaymentGroup[] = (() => {
     if (!cancelTarget) return [];
     const allAllocations = (ledger?.purchases || []).flatMap((purchase) => purchase.payments.map((payment) => ({ purchase, payment })));
@@ -384,64 +389,63 @@ export const PartyLedgerManagementView: React.FC = () => {
       decisions[key] = related.length ? related[related.length - 1].wasTransferred : undefined;
     }
     setPaymentGroupDecisions(decisions);
-    setRefundHandlingEnabled(false);
-    setCancelRefundDate(localToday());
     cancelIdempotencyKey.current = crypto.randomUUID();
-    setCancelRefundInputs(Object.fromEntries(purchase.payments.map((payment) => [payment.id, {
-      amount: '0',
-      pendingAmount: '0',
-      method: (payment.method === 'UPI' ? 'UPI' : payment.method === 'BANK' ? 'BANK' : payment.method === 'OTHER' ? 'OTHER' : 'CASH') as 'CASH' | 'UPI' | 'BANK' | 'OTHER',
-      reference: '',
-    }])));
+  };
+
+  const buildCancellationRequest = () => {
+    if (!cancelTarget || !cancelReason.trim()) return null;
+    if (cancellationPaymentGroups.some((group) => paymentGroupDecisions[group.key] === undefined)) {
+      showToast('Confirm whether each supplier payment group was actually transferred.', 'error');
+      return null;
+    }
+    if (cancellationPaymentIdentifiersInvalid) {
+      showToast('A supplier payment identifier is missing or invalid. Refresh the ledger before cancelling.', 'error');
+      return null;
+    }
+    return {
+      reason: cancelReason.trim(),
+      paymentGroupDecisions: cancellationPaymentGroups.map((group): SupplierPaymentGroupDecision => ({ ...group.identity, wasTransferred: paymentGroupDecisions[group.key]! })),
+      refundNow: [],
+      refundPending: [],
+    };
   };
 
   const submitPurchaseCancellation = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (!cancelTarget || cancellingPurchaseIdRef.current === cancelTarget.id || !cancelReason.trim()) return;
-    if (cancellationPaymentGroups.some((group) => paymentGroupDecisions[group.key] === undefined)) {
-      showToast('Confirm whether each supplier payment group was actually transferred.', 'error');
-      return;
+    if (!cancelTarget || loadingCancellationPreview || cancellingPurchaseIdRef.current === cancelTarget.id) return;
+    const request = buildCancellationRequest();
+    if (!request || !authSession) return;
+    setLoadingCancellationPreview(true);
+    try {
+      const preview = await previewPurchaseCancellationRequest(authSession.token, cancelTarget.id, request);
+      setCancellationPreview(preview);
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : 'Unable to calculate the cancellation summary.', 'error');
+    } finally {
+      setLoadingCancellationPreview(false);
     }
-    if (cancellationPaymentIdentifiersInvalid) {
-      showToast('A supplier payment identifier is missing or invalid. Refresh the ledger before cancelling.', 'error');
-      return;
-    }
-    const paid = cancelTarget.payments.reduce((total, payment) => total + Math.max(0, (Number(payment.amount) || 0) - (Number(payment.reversedAmount) || 0)), 0);
-    const transferredTargetPayments = cancelTarget.payments.filter((payment) => paymentGroupDecisions[payment.paymentGroupId ? `group:${payment.paymentGroupId}` : `payment:${payment.id}`] === true);
-    const refundNow = refundHandlingEnabled ? transferredTargetPayments.flatMap((payment) => {
-      const entry = cancelRefundInputs[payment.id];
-      const amount = Number(entry?.amount) || 0;
-      return entry && amount > 0 ? [{ originalPaymentId: payment.id, amount, method: entry.method, reference: entry.reference.trim() || undefined }] : [];
-    }) : [];
-    const refundPending = refundHandlingEnabled ? transferredTargetPayments.flatMap((payment) => {
-      const amount = Number(cancelRefundInputs[payment.id]?.pendingAmount) || 0;
-      return amount > 0 ? [{ originalPaymentId: payment.id, amount }] : [];
-    }) : [];
-    const refundNowTotal = refundNow.reduce((total, refund) => total + refund.amount, 0);
-    const refundPendingTotal = refundPending.reduce((total, refund) => total + refund.amount, 0);
-    if (refundNowTotal + refundPendingTotal > paid + 0.000001) {
-      showToast('Refund now cannot exceed the amount paid on this purchase.', 'error');
-      return;
-    }
-    if (cancelTarget.payments.some((payment) => (Number(cancelRefundInputs[payment.id]?.amount) || 0) + (Number(cancelRefundInputs[payment.id]?.pendingAmount) || 0) > Math.max(0, (Number(payment.amount) || 0) - (Number(payment.reversedAmount) || 0)) + 0.000001)) {
-      showToast('A refund now amount cannot exceed its original payment allocation.', 'error');
-      return;
-    }
+  };
+
+  const confirmPurchaseCancellation = async () => {
+    if (!cancelTarget || !cancellationPreview || cancellingPurchaseIdRef.current === cancelTarget.id) return;
+    const request = buildCancellationRequest();
+    if (!request) return;
     const purchaseId = cancelTarget.id;
     cancellingPurchaseIdRef.current = purchaseId;
     setCancellingPurchaseId(purchaseId);
-    setCancelTarget(null);
     try {
       const success = await cancelPurchaseBill(purchaseId, {
+        ...request,
         idempotencyKey: cancelIdempotencyKey.current,
-        reason: cancelReason.trim(),
-        paymentGroupDecisions: cancellationPaymentGroups.map((group): SupplierPaymentGroupDecision => ({ ...group.identity, wasTransferred: paymentGroupDecisions[group.key]! })),
-        refundNow: refundHandlingEnabled ? refundNow : [],
-        refundPending,
-        refundDate: cancelRefundDate,
+        previewToken: cancellationPreview.previewToken,
       });
-      if (!success) return;
+      if (!success) {
+        setCancellationPreview(null);
+        return;
+      }
       cancelIdempotencyKey.current = crypto.randomUUID();
+      setCancelTarget(null);
+      setCancellationPreview(null);
       try {
         await reloadLedger();
       } catch (error) {
@@ -451,14 +455,11 @@ export const PartyLedgerManagementView: React.FC = () => {
         } : current);
         showToast(error instanceof Error ? `Purchase cancelled, but the ledger could not refresh: ${error.message}` : 'Purchase cancelled, but the ledger could not refresh.', 'error');
       }
-    } catch (error) {
-      showToast(error instanceof Error ? error.message : 'The purchase could not be cancelled.', 'error');
     } finally {
       cancellingPurchaseIdRef.current = null;
       setCancellingPurchaseId(null);
     }
   };
-
   const openRefundSettlement = (purchase: SupplierLedgerPurchase) => {
     setSettleTarget(purchase);
     setSettlementDate(localToday());
@@ -714,23 +715,21 @@ export const PartyLedgerManagementView: React.FC = () => {
                 {[
                   { label: 'Total billed', value: ledger.totals.billed, icon: FileText, tone: 'bg-[#fff8e7] text-[#9a6700]' },
                   { label: 'Total paid', value: ledger.totals.paid, icon: CreditCard, tone: 'bg-[#f4f7f2] text-[#4c6b45]' },
-                  { label: 'Supplier credit', value: ledger.totals.supplierCredit || 0, icon: Wallet, tone: 'bg-[#f4f7f2] text-[#4c6b45]' },
                   { label: 'Outstanding', value: ledger.totals.outstanding, icon: Wallet, tone: 'bg-[#fff2e9] text-[#a45520]' },
                   ...(Number(ledger.totals.refundReceivable || 0) > 0 ? [{ label: 'Supplier refund due', value: ledger.totals.refundReceivable || 0, icon: Wallet, tone: 'bg-[#eef5ff] text-[#355b92]' }] : []),
                 ].map(({ label, value, icon: Icon, tone }) => <div key={label} className="flex items-center gap-3 rounded-xl border border-[#eee8df] bg-[#fffdfa] p-4 shadow-[0_2px_8px_rgba(37,27,12,.04)]"><span className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl ${tone}`}><Icon size={20} /></span><div className="min-w-0"><div className="text-xs font-semibold uppercase tracking-wide text-[#77736d]">{label}</div><div className={`mt-1 truncate text-xl font-bold ${label === 'Outstanding' || label === 'Supplier refund due' ? 'text-[#a86600]' : 'text-[#272727]'}`}>{formatCurrency(Number(value))}</div></div></div>)}
               </div>
               <div className="overflow-x-auto">
                 <table className="w-full min-w-[920px] border-collapse text-left">
-                  <thead><tr className="h-11 bg-[#f8f7f4] text-xs font-bold uppercase tracking-wide text-[#6d685f]">{['Purchase / date', 'Purchase total (₹)', 'Payment allocated (₹)', 'Supplier credit applied (₹)', 'Remaining balance (₹)', 'Payment details'].map((heading) => <th key={heading} className="px-3 py-2">{heading}</th>)}<th className="px-3 py-2"><div className="flex items-center justify-between gap-2"><span>Actions</span><span className="shrink-0 rounded-full bg-white px-2 py-0.5 text-[10px] font-semibold normal-case tracking-normal text-[#77736d]">{newestFirstPurchases.length} bills</span></div></th></tr></thead>
+                  <thead><tr className="h-11 bg-[#f8f7f4] text-xs font-bold uppercase tracking-wide text-[#6d685f]">{['Purchase / date', 'Purchase total (₹)', 'Payment allocated (₹)', 'Remaining balance (₹)', 'Payment details'].map((heading) => <th key={heading} className="px-3 py-2">{heading}</th>)}<th className="px-3 py-2"><div className="flex items-center justify-between gap-2"><span>Actions</span><span className="shrink-0 rounded-full bg-white px-2 py-0.5 text-[10px] font-semibold normal-case tracking-normal text-[#77736d]">{newestFirstPurchases.length} bills</span></div></th></tr></thead>
                   <tbody className="divide-y divide-[#efede8] text-sm text-[#272727]">
                     {pageLedgerPurchases.map((purchase) => (
                       <tr key={purchase.id} className={`align-top transition-colors hover:bg-[#fffdf8] ${purchase.status === 'CANCELLED' ? 'bg-[#faf9f7] text-[#77736d]' : ''}`}>
                         <td className="px-3 py-3"><span className={`block font-semibold ${purchase.status === 'CANCELLED' ? 'text-[#77736d]' : 'text-[#a86600]'}`}>{purchase.supplierInvoiceNumber || purchase.purchaseNumber}</span><span className="mt-1 block text-xs text-[#77736d]">{String(purchase.date).slice(0, 10)}</span>{purchase.status === 'CANCELLED' && <span className="mt-1 inline-flex rounded-full bg-[#ecebe8] px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-[#625f59]">Cancelled</span>}</td>
                         <td className="px-3 py-3 font-semibold">{formatCurrency(Number(purchase.total))}</td>
                         <td className="px-3 py-3">{formatCurrency(Number(purchase.paid))}</td>
-                        <td className="px-3 py-3">{formatCurrency(Number(purchase.creditApplied || 0))}</td>
                         <td className={`px-3 py-3 font-semibold ${Number(purchase.outstanding) > 0 ? 'text-[#a86600]' : 'text-[#77736d]'}`}>{formatCurrency(Number(purchase.outstanding))}</td>
-                        <td className="px-3 py-3">{purchase.payments.length ? purchase.payments.map((payment) => <div key={payment.id} className="mb-1 text-xs text-[#68645e] last:mb-0">{String(payment.date).slice(0, 10)} · {payment.method} · {formatCurrency(Number(payment.amount))}{payment.receiptNumber ? <span className="block font-medium text-[#765000]">Receipt # {payment.receiptNumber}</span> : null}{Number(payment.reversedAmount || 0) > 0 && <span className="block font-medium text-[#77736d]">Allocation reversed: {formatCurrency(Number(payment.reversedAmount))}</span>}</div>) : <span className="text-[#77736d]">—</span>}</td>
+                        <td className="px-3 py-3">{purchase.payments.length || purchase.reallocations.length ? <>{purchase.payments.map((payment) => <div key={payment.id} className="mb-1 text-xs text-[#68645e] last:mb-0">{String(payment.date).slice(0, 10)} · {payment.method} · {formatCurrency(Number(payment.amount))}{payment.receiptNumber ? <span className="block font-medium text-[#765000]">Receipt # {payment.receiptNumber}</span> : null}{Number(payment.reversedAmount || 0) > 0 && <span className="block font-medium text-[#77736d]">Allocation reversed: {formatCurrency(Number(payment.reversedAmount))}</span>}</div>)}{purchase.reallocations.map((allocation) => <div key={allocation.id} className="mb-1 text-xs text-[#68645e] last:mb-0">{String(allocation.date).slice(0, 10)} · Reallocated {allocation.method} · {formatCurrency(Math.max(0, Number(allocation.amount) - Number(allocation.reversedAmount || 0)))}{allocation.receiptNumber ? <span className="block font-medium text-[#765000]">Original receipt # {allocation.receiptNumber}</span> : null}{Number(allocation.reversedAmount || 0) > 0 && <span className="block font-medium text-[#77736d]">Reallocation reversed: {formatCurrency(Number(allocation.reversedAmount))}</span>}</div>)}</> : <span className="text-[#77736d]">—</span>}</td>
                         <td className="px-3 py-3">
                           {purchase.status === 'CANCELLED' ? <div className="flex min-w-[150px] flex-col items-start gap-1.5">
                             <span className="text-xs font-semibold text-[#625f59]">{purchase.cancellation?.refund?.status === 'NO_REFUND_REQUIRED' ? 'No refund required' : purchase.cancellation?.refund?.status === 'FULLY_REFUNDED' ? 'Fully refunded' : purchase.cancellation?.refund?.status === 'PARTIALLY_REFUNDED' ? `Partially refunded · ${formatCurrency(Number(purchase.cancellation.refund.settled))}` : `Refund pending · ${formatCurrency(Number(purchase.cancellation?.refund?.pending || 0))}`}</span>
@@ -743,7 +742,7 @@ export const PartyLedgerManagementView: React.FC = () => {
                         </td>
                       </tr>
                     ))}
-                    {newestFirstPurchases.length === 0 && <tr><td colSpan={7} className="px-4 py-12 text-center text-sm text-[#77736d]">{showCancelledPurchases ? 'No purchase records for this supplier.' : 'No active purchase records for this supplier.'}</td></tr>}
+                    {newestFirstPurchases.length === 0 && <tr><td colSpan={6} className="px-4 py-12 text-center text-sm text-[#77736d]">{showCancelledPurchases ? 'No purchase records for this supplier.' : 'No active purchase records for this supplier.'}</td></tr>}
                   </tbody>
                 </table>
               </div>
@@ -814,6 +813,26 @@ export const PartyLedgerManagementView: React.FC = () => {
               <div className="min-w-0 flex-1"><h2 id="cancel-purchase-title" className="text-lg font-bold text-[#272727]">Cancel purchase?</h2><p className="mt-0.5 truncate text-sm text-[#77736d]">{cancelTarget.supplierInvoiceNumber || cancelTarget.purchaseNumber} · {selectedSupplier.name} · {String(cancelTarget.date).slice(0, 10)}</p></div>
               <button type="button" onClick={() => setCancelTarget(null)} aria-label="Close" className="rounded-lg px-2 py-1 text-[#77736d] hover:bg-[#f6f5f2]">×</button>
             </div>
+            {cancellationPreview ? <>
+              <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4">
+                <h3 className="text-sm font-semibold text-[#272727]">Review cancellation summary</h3>
+                <div className="grid gap-2 rounded-xl bg-[#f8f7f4] p-3 text-sm sm:grid-cols-2">
+                  <div className="flex justify-between gap-2"><span>Cancelled bill</span><strong>{formatCurrency(Number(cancellationPreview.cancelledBillAmount))}</strong></div>
+                  <div className="flex justify-between gap-2"><span>Transferred amount</span><strong>{formatCurrency(Number(cancellationPreview.transferredPaymentAmount))}</strong></div>
+                  <div className="flex justify-between gap-2"><span>Refund received now</span><strong>{formatCurrency(Number(cancellationPreview.refundReceivedNow))}</strong></div>
+                  <div className="flex justify-between gap-2"><span>Refund pending</span><strong>{formatCurrency(Number(cancellationPreview.refundPending))}</strong></div>
+                </div>
+                <section className="space-y-2">
+                  <h4 className="text-sm font-semibold text-[#272727]">Payment applied to other bills</h4>
+                  {cancellationPreview.reallocations.length ? cancellationPreview.reallocations.map((allocation, index) => <div key={`${allocation.originalPaymentId}-${allocation.targetPurchaseId}-${index}`} className="flex justify-between gap-3 rounded-lg border border-[#eee8df] px-3 py-2 text-sm"><span>{allocation.targetPurchaseNumber}</span><strong>{formatCurrency(Number(allocation.amount))}</strong></div>) : <p className="rounded-lg bg-[#f8f7f4] px-3 py-2 text-sm text-[#68645e]">No other posted purchase has an outstanding balance.</p>}
+                </section>
+                <p className="text-xs text-[#77736d]">This summary was calculated by the backend. If payment allocations change before confirmation, the cancellation will be stopped and must be reviewed again.</p>
+              </div>
+              <div className="flex shrink-0 flex-col-reverse gap-2 border-t border-[#efede8] bg-[#fffdfa] px-5 py-3 sm:flex-row sm:justify-end">
+                <button type="button" disabled={Boolean(cancellingPurchaseId)} onClick={() => setCancellationPreview(null)} className="h-10 rounded-lg border border-[#e9e3d9] bg-white px-4 text-sm font-semibold text-[#555]">Go back</button>
+                <button type="button" disabled={Boolean(cancellingPurchaseId)} onClick={() => void confirmPurchaseCancellation()} className="inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-red-700 px-4 text-sm font-semibold text-white hover:bg-red-800 disabled:cursor-not-allowed disabled:opacity-55">{cancellingPurchaseId ? <><LoaderCircle size={14} className="animate-spin" />Cancelling…</> : 'Confirm cancellation'}</button>
+              </div>
+            </> : <>
             <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4">
               <div className="rounded-xl bg-[#f8f7f4] px-3 py-2.5"><div className="text-xs font-medium text-[#77736d]">Purchase total</div><div className="mt-0.5 text-lg font-bold text-[#272727]">{formatCurrency(Number(cancelTarget.total))}</div></div>
 
@@ -822,8 +841,12 @@ export const PartyLedgerManagementView: React.FC = () => {
                 <p className="mt-0.5">Product stock and existing sales will remain unchanged. If you enter this purchase again under another supplier, correct any excess stock manually in Products.</p>
               </section>
 
-              {cancellationPaymentGroups.length === 0 ? <p className="rounded-lg bg-[#f8f7f4] px-3 py-2 text-sm font-medium text-[#555]">No supplier payment was recorded. No refund or supplier credit will be created.</p> : <section className="space-y-3 border-t border-[#efede8] pt-3">
-                <h3 className="text-sm font-semibold text-[#272727]">Was this supplier payment actually transferred?</h3>
+              {cancellationPaymentGroups.length === 0
+                ? cancelTarget.reallocations.length === 0
+                  ? <p className="rounded-lg bg-[#f8f7f4] px-3 py-2 text-sm font-medium text-[#555]">No transferred payment is allocated to this purchase. No reallocation or refund is needed.</p>
+                  : <p className="rounded-lg bg-[#f8f7f4] px-3 py-2 text-sm text-[#555]">Previously transferred funds will be applied to other unpaid bills first. Any remaining amount will be recorded as a pending supplier refund.</p>
+                : <section className="space-y-3 border-t border-[#efede8] pt-3">
+                {cancellationPaymentGroups.length > 0 && <h3 className="text-sm font-semibold text-[#272727]">Was this supplier payment actually transferred?</h3>}
                 {cancellationPaymentGroups.map((group) => {
                   const selected = paymentGroupDecisions[group.key];
                   const groupAmount = group.allocations.reduce((total, allocation) => total + Math.max(0, Number(allocation.payment.amount) - Number(allocation.payment.reversedAmount || 0)), 0);
@@ -838,30 +861,13 @@ export const PartyLedgerManagementView: React.FC = () => {
                     <div className="space-y-1 text-xs text-[#68645e]">{group.allocations.map(({ purchase, payment }) => <div key={payment.id} className="flex justify-between gap-3"><span>{purchase.supplierInvoiceNumber || purchase.purchaseNumber}</span><span>{formatCurrency(Math.max(0, Number(payment.amount) - Number(payment.reversedAmount || 0)))}</span></div>)}</div>
                     {group.wasPreviouslyDecided !== undefined && <p className="text-xs font-medium text-[#765000]">Previously confirmed: {group.wasPreviouslyDecided ? 'Actually transferred' : 'Not transferred'}.</p>}
                     <div className="grid gap-2 sm:grid-cols-2">
-                      <button type="button" aria-pressed={selected === false} disabled={group.wasPreviouslyDecided !== undefined} onClick={() => { setPaymentGroupDecisions((previous) => ({ ...previous, [group.key]: false })); setRefundHandlingEnabled(false); }} className={`rounded-lg border px-3 py-2 text-left text-sm font-medium disabled:cursor-not-allowed disabled:opacity-70 ${selected === false ? 'border-[#c58a00] bg-[#fff8e7] text-[#765000]' : 'border-[#e8e4dd] bg-white text-[#555]'}`}>No — entered by mistake</button>
+                      <button type="button" aria-pressed={selected === false} disabled={group.wasPreviouslyDecided !== undefined} onClick={() => setPaymentGroupDecisions((previous) => ({ ...previous, [group.key]: false }))} className={`rounded-lg border px-3 py-2 text-left text-sm font-medium disabled:cursor-not-allowed disabled:opacity-70 ${selected === false ? 'border-[#c58a00] bg-[#fff8e7] text-[#765000]' : 'border-[#e8e4dd] bg-white text-[#555]'}`}>No — entered by mistake</button>
                       <button type="button" aria-pressed={selected === true} disabled={group.wasPreviouslyDecided !== undefined} onClick={() => setPaymentGroupDecisions((previous) => ({ ...previous, [group.key]: true }))} className={`rounded-lg border px-3 py-2 text-left text-sm font-medium disabled:cursor-not-allowed disabled:opacity-70 ${selected === true ? 'border-[#c58a00] bg-[#fff8e7] text-[#765000]' : 'border-[#e8e4dd] bg-white text-[#555]'}`}>Yes — money was transferred</button>
                     </div>
-                    {selected === false && <div className="space-y-1 rounded-lg bg-[#f8f7f4] px-3 py-2 text-xs text-[#555]"><p className="font-semibold">No refund or supplier credit will be created.</p>{affectedPurchases.length > 0 && <><p>Other bills after reversing this payment:</p>{affectedPurchases.map(({ purchase, allocated, paidAfter, outstandingAfter }) => <p key={purchase.id}>{purchase.supplierInvoiceNumber || purchase.purchaseNumber}: paid {formatCurrency(paidAfter)} (was {formatCurrency(Number(purchase.paid))}), due {formatCurrency(outstandingAfter)} (was {formatCurrency(Number(purchase.outstanding))}). Allocation removed: {formatCurrency(allocated)}.</p>)}</>}</div>}
-                    {selected === true && <p className="rounded-lg bg-[#f8f7f4] px-3 py-2 text-xs text-[#555]">Other bill allocations stay as recorded. Any unrefunded amount allocated to this cancelled purchase will remain as supplier credit and may be applied to future bills.</p>}
+                    {selected === false && <div className="space-y-1 rounded-lg bg-[#f8f7f4] px-3 py-2 text-xs text-[#555]"><p className="font-semibold">This payment group will be reversed as not transferred. No amount from it can be reallocated or refunded.</p>{affectedPurchases.length > 0 && <><p>Other bills affected by this correction:</p>{affectedPurchases.map(({ purchase, allocated, paidAfter, outstandingAfter }) => <p key={purchase.id}>{purchase.supplierInvoiceNumber || purchase.purchaseNumber}: paid {formatCurrency(paidAfter)} (was {formatCurrency(Number(purchase.paid))}), due {formatCurrency(outstandingAfter)} (was {formatCurrency(Number(purchase.outstanding))}). Allocation removed: {formatCurrency(allocated)}.</p>)}</>}</div>}
+                    {selected === true && <p className="rounded-lg bg-[#f8f7f4] px-3 py-2 text-xs text-[#555]">This payment will first cover your oldest unpaid bills. Any amount left will be recorded as a pending supplier refund. If the supplier has already returned the money, you can record it after cancellation.</p>}
                   </div>;
                 })}
-                {cancellationPaymentGroups.some((group) => paymentGroupDecisions[group.key] === true) && <>
-                  <label className="flex cursor-pointer items-start gap-2 text-sm text-[#555]"><input type="checkbox" checked={refundHandlingEnabled} onChange={(event) => setRefundHandlingEnabled(event.target.checked)} className="mt-0.5 accent-[#c58a00]" />A refund was received or is still owed by the supplier</label>
-                  {refundHandlingEnabled && <div className="space-y-3 rounded-lg bg-[#f8f7f4] p-3">
-                    <div className="divide-y divide-[#efede8]">{cancelTarget.payments.filter((payment) => paymentGroupDecisions[payment.paymentGroupId ? `group:${payment.paymentGroupId}` : `payment:${payment.id}`] === true).map((payment) => {
-                      const input = cancelRefundInputs[payment.id] || { amount: '0', pendingAmount: '0', method: 'CASH' as const, reference: '' };
-                      return <div key={payment.id} className="grid gap-2 py-2 first:pt-0 sm:grid-cols-2">
-                        <div className="sm:col-span-2 text-xs font-medium text-[#555]">{payment.method} · {formatCurrency(Math.max(0, Number(payment.amount) - Number(payment.reversedAmount || 0)))}{payment.receiptNumber ? ` · Receipt ${payment.receiptNumber}` : ''}</div>
-                        <label className="flex flex-col gap-1 text-xs font-medium text-[#68645e]">Refund received now (₹)<NumericTextInput maxDecimals={2} value={input.amount} onValueChange={(amount) => setCancelRefundInputs((previous) => ({ ...previous, [payment.id]: { ...input, amount } }))} className="h-9 rounded-md border border-[#e8e4dd] bg-white px-2 text-sm text-[#272727] outline-none focus:border-[#c58a00]" /></label>
-                        <label className="flex flex-col gap-1 text-xs font-medium text-[#68645e]">Refund still owed (₹)<NumericTextInput maxDecimals={2} value={input.pendingAmount} onValueChange={(pendingAmount) => setCancelRefundInputs((previous) => ({ ...previous, [payment.id]: { ...input, pendingAmount } }))} className="h-9 rounded-md border border-[#e8e4dd] bg-white px-2 text-sm text-[#272727] outline-none focus:border-[#c58a00]" /></label>
-                        {Number(input.amount) > 0 && <><label className="flex flex-col gap-1 text-xs font-medium text-[#68645e]">Received by<select value={input.method} onChange={(event) => setCancelRefundInputs((previous) => ({ ...previous, [payment.id]: { ...input, method: event.target.value as typeof input.method } }))} className="h-9 rounded-md border border-[#e8e4dd] bg-white px-2 text-sm text-[#272727] outline-none focus:border-[#c58a00]"><option value="CASH">Cash</option><option value="UPI">UPI</option><option value="BANK">Bank</option><option value="OTHER">Other</option></select></label><label className="flex flex-col gap-1 text-xs font-medium text-[#68645e]">Reference (optional)<input maxLength={120} value={input.reference} onChange={(event) => setCancelRefundInputs((previous) => ({ ...previous, [payment.id]: { ...input, reference: event.target.value } }))} className="h-9 rounded-md border border-[#e8e4dd] bg-white px-2 text-sm text-[#272727] outline-none focus:border-[#c58a00]" /></label></>}
-                      </div>;
-                    })}</div>
-                    <label className="flex max-w-[220px] flex-col gap-1 text-xs font-medium text-[#68645e]">Refund date<input type="date" value={cancelRefundDate} onChange={(event) => setCancelRefundDate(event.target.value)} className="h-9 rounded-md border border-[#e8e4dd] bg-white px-2 text-sm text-[#272727] outline-none focus:border-[#c58a00]" /></label>
-                    <div className="flex flex-wrap justify-between gap-2 text-xs text-[#68645e]"><span>Refund received now: <strong>{formatCurrency(cancellationRefundNow)}</strong></span><span>Refund still owed: <strong>{formatCurrency(cancellationRefundPending)}</strong></span></div>
-                  </div>}
-                </>}
-                {cancellationRefundInvalid && <p role="alert" className="text-xs font-medium text-red-700">Refund amounts cannot exceed the recorded payment for each bill.</p>}
               </section>}
 
               <section className="border-t border-[#efede8] pt-3">
@@ -877,8 +883,9 @@ export const PartyLedgerManagementView: React.FC = () => {
             </div>
             <div className="flex shrink-0 flex-col-reverse gap-2 border-t border-[#efede8] bg-[#fffdfa] px-5 py-3 sm:flex-row sm:justify-end">
               <button type="button" onClick={() => setCancelTarget(null)} className="h-10 rounded-lg border border-[#e9e3d9] bg-white px-4 text-sm font-semibold text-[#555]">Keep purchase</button>
-              <button type="submit" disabled={!cancelReason.trim() || cancellationRefundInvalid || cancellationPaymentIdentifiersInvalid || cancellationPaymentGroups.some((group) => paymentGroupDecisions[group.key] === undefined)} className="inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-red-700 px-4 text-sm font-semibold text-white hover:bg-red-800 disabled:cursor-not-allowed disabled:opacity-55">Confirm cancellation</button>
+              <button type="submit" disabled={loadingCancellationPreview || !cancelReason.trim() || cancellationPaymentIdentifiersInvalid || cancellationPaymentGroups.some((group) => paymentGroupDecisions[group.key] === undefined)} className="inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-red-700 px-4 text-sm font-semibold text-white hover:bg-red-800 disabled:cursor-not-allowed disabled:opacity-55">{loadingCancellationPreview ? <><LoaderCircle size={14} className="animate-spin" />Calculating…</> : 'Review cancellation'}</button>
             </div>
+            </>}
           </form>
         </div>
       )}

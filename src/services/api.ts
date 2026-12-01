@@ -55,12 +55,51 @@ interface ApiEnvelope<T> {
 }
 
 export class ApiClientError extends Error {
+  public readonly technicalMessage: string;
+  public readonly outcomeUnknown: boolean;
+
   constructor(
     message: string,
     public readonly status?: number,
     public readonly fieldErrors: Array<{ field?: string; message?: string }> = [],
+    options: { kind?: 'timeout' | 'connection'; mutation?: boolean } = {},
   ) {
-    super(message);
+    const technicalMessage = message;
+    const outcomeUnknown = Boolean(options.mutation && (options.kind === 'timeout' || options.kind === 'connection' || (status !== undefined && status >= 500)));
+    let userMessage: string;
+    if (outcomeUnknown) {
+      userMessage = 'Unable to confirm your transaction. It may have been saved. Please verify before submitting again.';
+    } else if (options.kind === 'timeout') {
+      userMessage = 'The system is taking longer than expected. Please try again.';
+    } else if (options.kind === 'connection') {
+      userMessage = 'Unable to connect. Please check your internet connection and try again.';
+    } else if (status === 401) {
+      userMessage = 'Your session has expired. Please sign in again.';
+    } else if (status === 403) {
+      userMessage = 'You do not have permission to perform this action.';
+    } else if (status === 503) {
+      userMessage = 'The service is temporarily unavailable. Please try again shortly.';
+    } else if (status !== undefined && status >= 500) {
+      userMessage = 'Something went wrong. Please try again.';
+    } else if (message === 'Validation failed') {
+      const labels: Record<string, string> = { paymentAllocations: 'Payment amounts', items: 'Products', quantity: 'Quantity', amount: 'Amount', customerId: 'Customer', supplierId: 'Supplier', invoiceNumber: 'Invoice number', dueDate: 'Due date', reason: 'Reason', method: 'Payment method', date: 'Date', idempotencyKey: 'Request' };
+      const fields = [...new Set(fieldErrors.map(({ field }) => {
+        const leaf = field?.split('.').filter(Boolean).pop()?.replace(/\[\d+\]/g, '') || '';
+        return labels[leaf] || leaf.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/^./, (letter) => letter.toUpperCase());
+      }).filter(Boolean))].slice(0, 3);
+      userMessage = fields.length
+        ? `Please check ${fields.join(', ').toLowerCase()} and try again.`
+        : 'Please check the entered details and try again.';
+    } else if (/internal server error|request failed \(\d+\)|database|prisma|\bstack trace\b|https?:\/\//i.test(message)) {
+      userMessage = 'Something went wrong. Please try again.';
+    } else if (/concurrent update conflict; retry the request/i.test(message)) {
+      userMessage = 'The information changed. Refresh and try again.';
+    } else {
+      userMessage = message;
+    }
+    super(userMessage);
+    this.technicalMessage = technicalMessage;
+    this.outcomeUnknown = outcomeUnknown;
     this.name = 'ApiClientError';
   }
 }
@@ -109,6 +148,7 @@ async function requestEnvelope<T>(
 ): Promise<ApiEnvelope<T>> {
   const controller = new AbortController();
   const timeoutId = window.setTimeout(() => controller.abort(), timeoutMs);
+  const mutation = !['GET', 'HEAD', 'OPTIONS'].includes((options.method || 'GET').toUpperCase());
 
   try {
     const response = await fetch(`${API_BASE_URL}${path}`, {
@@ -132,21 +172,22 @@ async function requestEnvelope<T>(
         body.message || body.error || `Request failed (${response.status})`,
         response.status,
         body.errors || [],
+        { mutation },
       );
     }
     if (response.status === 204) {
       return body;
     }
     if (body.data === undefined) {
-      throw new Error('The API returned an unexpected response.');
+      throw new ApiClientError('The API returned an unexpected response.', undefined, [], { mutation });
     }
     return body;
   } catch (error) {
     if (controller.signal.aborted) {
-      throw new Error(`The API did not respond within ${Math.round(timeoutMs / 1000)} seconds. Check that the backend is running and reachable.`);
+      throw new ApiClientError(`Request timed out after ${timeoutMs}ms`, undefined, [], { kind: 'timeout', mutation });
     }
     if (error instanceof TypeError) {
-      throw new Error(`Cannot reach the API at ${API_BASE_URL}. Check the backend address, server status, and network access.`);
+      throw new ApiClientError('Network request failed', undefined, [], { kind: 'connection', mutation });
     }
     throw error;
   } finally {
@@ -537,6 +578,22 @@ export interface ApiPurchaseCancellation {
   };
 }
 
+export interface ApiPurchaseCancellationPreview {
+  previewToken: string;
+  purchaseId: string;
+  cancelledBillAmount: string | number;
+  transferredPaymentAmount: string | number;
+  refundReceivedNow: string | number;
+  refundPending: string | number;
+  reallocations: Array<{
+    originalPaymentId: string;
+    predecessorReallocationId?: string | null;
+    targetPurchaseId: string;
+    targetPurchaseNumber: string;
+    amount: string | number;
+  }>;
+}
+
 export interface SupplierRefundLinePayload {
   originalPaymentId: string;
   amount: number;
@@ -878,14 +935,28 @@ export const deleteCouponRequest = (token: string, id: string) =>
 export const createPurchaseRequest = (token: string, payload: CreatePurchasePayload) =>
   apiRequest<ApiPurchase>('/purchases', { method: 'POST', body: JSON.stringify(payload) }, token);
 
+const PURCHASE_CANCELLATION_REQUEST_TIMEOUT_MS = 30_000;
+
 export const cancelPurchaseRequest = (
   token: string,
   purchaseId: string,
-  payload: { idempotencyKey: string; reason: string; paymentGroupDecisions: SupplierPaymentGroupDecision[]; refundNow: SupplierRefundLinePayload[]; refundPending: Array<{ originalPaymentId: string; amount: number }>; refundDate?: string },
+  payload: { idempotencyKey: string; previewToken: string; reason: string; paymentGroupDecisions: SupplierPaymentGroupDecision[]; refundNow: SupplierRefundLinePayload[]; refundPending: Array<{ originalPaymentId: string; amount: number }>; refundDate?: string },
 ) => apiRequest<ApiPurchaseCancellation>(
   `/purchases/${encodeURIComponent(purchaseId)}/cancel`,
   { method: 'POST', body: JSON.stringify(payload) },
   token,
+  PURCHASE_CANCELLATION_REQUEST_TIMEOUT_MS,
+);
+
+export const previewPurchaseCancellationRequest = (
+  token: string,
+  purchaseId: string,
+  payload: { reason: string; paymentGroupDecisions: SupplierPaymentGroupDecision[]; refundNow: SupplierRefundLinePayload[]; refundPending: Array<{ originalPaymentId: string; amount: number }>; refundDate?: string },
+) => apiRequest<ApiPurchaseCancellationPreview>(
+  `/purchases/${encodeURIComponent(purchaseId)}/cancel-preview`,
+  { method: 'POST', body: JSON.stringify(payload) },
+  token,
+  PURCHASE_CANCELLATION_REQUEST_TIMEOUT_MS,
 );
 
 export const settleSupplierRefundRequest = (
