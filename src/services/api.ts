@@ -90,7 +90,7 @@ export class ApiClientError extends Error {
       userMessage = fields.length
         ? `Please check ${fields.join(', ').toLowerCase()} and try again.`
         : 'Please check the entered details and try again.';
-    } else if (/internal server error|request failed \(\d+\)|database|prisma|\bstack trace\b|https?:\/\//i.test(message)) {
+    } else if (/internal server error|request failed \(\d+\)|database|prisma|\bstack trace\b|https?:\/\/|\bapi\b|\b(uuid|typeerror|syntaxerror)\b|unexpected response|invalid input: expected/i.test(message)) {
       userMessage = 'Something went wrong. Please try again.';
     } else if (/concurrent update conflict; retry the request/i.test(message)) {
       userMessage = 'The information changed. Refresh and try again.';
@@ -273,6 +273,7 @@ export interface ApiUnit {
   symbol?: string | null;
   active?: boolean;
   allowsDecimals: boolean;
+  measurementType: 'QUANTITY' | 'WEIGHT' | 'LIQUID';
 }
 
 export interface ApiProduct {
@@ -291,6 +292,7 @@ export interface ApiProduct {
   unitName: string;
   unitSymbol: string | null;
   unitAllowsDecimals: boolean;
+  unitMeasurementType: 'QUANTITY' | 'WEIGHT' | 'LIQUID';
   active?: boolean;
   batches?: Array<{
     id: string;
@@ -401,7 +403,18 @@ export interface ApiSaleReturnDetail {
     creditAppliedAmount: string | number;
     settlementType: 'BALANCE_OFFSET' | 'REFUND' | 'CUSTOMER_CREDIT' | 'PENDING';
     pendingRefundPayable: string | number;
-    items: Array<{ saleItemId: string; productName: string; quantity: string | number; amount: string | number; costAmount: string | number }>;
+    items: Array<{
+      saleItemId: string;
+      productName: string;
+      quantity: string | number;
+      displayQuantity?: string | number | null;
+      displayUnitName?: string | null;
+      displayUnitSymbol?: string | null;
+      unitName?: string | null;
+      unitSymbol?: string | null;
+      amount: string | number;
+      costAmount: string | number;
+    }>;
     settlements: Array<{ id: string; type: string; amount: string | number; method?: string | null; reference?: string | null; createdAt: string; createdBy?: { id: string; name: string } | null }>;
   }>;
   creditBill: { id: string; billAmount: string | number; paidAmount: string | number } | null;
@@ -832,10 +845,10 @@ export const updateExpenseRequest = (token: string, id: string, payload: Partial
 export const createBrandRequest = (token: string, name: string) =>
   apiRequest<ApiBrand>('/brands', { method: 'POST', body: JSON.stringify({ name, active: true }) }, token);
 
-export const createUnitRequest = (token: string, payload: { name: string; symbol: string | null; allowsDecimals: boolean }) =>
-  apiRequest<ApiUnit>('/units', { method: 'POST', body: JSON.stringify({ ...payload, active: true }) }, token);
+export const createUnitRequest = (token: string, payload: { name: string; symbol: string | null; measurementType: ApiUnit['measurementType'] }) =>
+  apiRequest<ApiUnit>('/units', { method: 'POST', body: JSON.stringify(payload) }, token);
 
-export const updateUnitRequest = (token: string, id: string, payload: Partial<{ name: string; symbol: string | null; allowsDecimals: boolean }>) =>
+export const updateUnitRequest = (token: string, id: string, payload: Partial<{ name: string; symbol: string | null; measurementType: ApiUnit['measurementType'] }>) =>
   apiRequest<ApiUnit>(`/units/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(payload) }, token);
 
 export const getCustomers = (token: string) => getAllPages<ApiCustomer>('/customers', token);

@@ -3,10 +3,11 @@ import { motion } from "motion/react";
 import { useApp } from "../context/AppContext";
 import { PurchaseLineItem } from "../types";
 import { formatCurrency } from "../utils/currency";
-import { SupplierPaymentMethod } from "../services/api";
+import { ApiUnit, SupplierPaymentMethod } from "../services/api";
 import { UnitEditorModal } from "../components/UnitEditorModal";
 import { NumericTextInput } from "../components/ui/NumericTextInput";
 import { isUnitQuantityInputValid, isUnitQuantityValid } from "../utils/unitQuantity";
+import { getUnitPricingLabel, priceColumnLabel, quantityColumnLabel } from "../utils/unitLabels";
 import { DEFAULT_PAGE_SIZE, getPageRecords, getPaginationRange, PaginationControls } from "../components/PaginationControls";
 
 const localIso = () => {
@@ -264,8 +265,8 @@ export const PurchaseBillEntryView: React.FC = () => {
       setCatalogSaving(false);
     }
   };
-  const saveUnit = async (payload: { name: string; symbol: string | null; allowsDecimals: boolean }) => {
-    const unit = await createUnit(payload.name, payload.symbol, payload.allowsDecimals);
+  const saveUnit = async (payload: { name: string; symbol: string | null; measurementType: ApiUnit['measurementType'] }) => {
+    const unit = await createUnit(payload.name, payload.symbol, payload.measurementType);
     setNewProductUnitId(unit.id);
   };
   const save = async (event: React.FormEvent) => {
@@ -519,7 +520,10 @@ export const PurchaseBillEntryView: React.FC = () => {
                 <colgroup><col style={{ width: "4.5%" }} /><col style={{ width: "25%" }} /><col style={{ width: "8.5%" }} /><col style={{ width: "6%" }} /><col style={{ width: "12.5%" }} /><col style={{ width: "13.5%" }} /><col style={{ width: "11%" }} /><col style={{ width: "12.5%" }} /><col style={{ width: "6.5%" }} /></colgroup>
                 <thead><tr className="bg-[#f6f5f2] text-xs font-bold text-[#6d685f]">{["#", "Product", "Qty", "Unit", "Selling rate (₹)", "Purchase rate (₹)", "MRP (₹)", "Line total (₹)", "Action"].map((h) => <th key={h} className="border-y border-r border-[#e9e3d9] px-2 py-3 text-center last:border-r-0">{h}</th>)}</tr></thead>
                 <tbody className="divide-y divide-[#efede8] text-sm text-[#272727]">
-                  {items.map((item, index) => (
+                  {items.map((item, index) => {
+                    const product = products.find((candidate) => candidate.id === item.productId);
+                    const unitLabel = getUnitPricingLabel(product);
+                    return (
                     <tr key={item.id} className="transition hover:bg-[#fffdf8]">
                       <td className="border-r border-[#efede8] px-2 py-3 text-center font-semibold text-[#77736d]">{index + 1}</td>
                       <td className="border-r border-[#efede8] px-2 py-3">
@@ -530,18 +534,19 @@ export const PurchaseBillEntryView: React.FC = () => {
                       </td>
                       <td className="border-r border-[#efede8] px-2 py-3">
                         {(() => {
-                          const allowsDecimals = products.find((product) => product.id === item.productId)?.unitAllowsDecimals ?? false;
-                          return <NumericTextInput maxDecimals={allowsDecimals ? 3 : 0} value={quantityDrafts[item.id] ?? String(item.quantity)} onValueChange={(raw) => { setQuantityDrafts((previous) => ({ ...previous, [item.id]: raw })); if (!raw || !isUnitQuantityInputValid(raw, allowsDecimals)) return; const value = Number(raw); if (value > 0) updateItem(item.id, "quantity", value); }} onBlur={() => { const raw = quantityDrafts[item.id]; if (raw === undefined) return; const value = Number(raw); if (raw && isUnitQuantityInputValid(raw, allowsDecimals) && value > 0) updateItem(item.id, "quantity", value); setQuantityDrafts((previous) => { const next = { ...previous }; delete next[item.id]; return next; }); }} className="h-11 w-16 rounded-lg border border-[#e8e4dd] bg-[#f8f7f4] px-2 text-[#272727] outline-none transition focus:border-[#c58a00] focus:bg-white focus:ring-2 focus:ring-[#f5e7c3]" />;
+                          const allowsDecimals = product?.unitAllowsDecimals ?? false;
+                          return <><NumericTextInput aria-label={quantityColumnLabel(unitLabel)} maxDecimals={allowsDecimals ? 3 : 0} value={quantityDrafts[item.id] ?? String(item.quantity)} onValueChange={(raw) => { setQuantityDrafts((previous) => ({ ...previous, [item.id]: raw })); if (!raw || !isUnitQuantityInputValid(raw, allowsDecimals)) return; const value = Number(raw); if (value > 0) updateItem(item.id, "quantity", value); }} onBlur={() => { const raw = quantityDrafts[item.id]; if (raw === undefined) return; const value = Number(raw); if (raw && isUnitQuantityInputValid(raw, allowsDecimals) && value > 0) updateItem(item.id, "quantity", value); setQuantityDrafts((previous) => { const next = { ...previous }; delete next[item.id]; return next; }); }} className="h-11 w-16 rounded-lg border border-[#e8e4dd] bg-[#f8f7f4] px-2 text-[#272727] outline-none transition focus:border-[#c58a00] focus:bg-white focus:ring-2 focus:ring-[#f5e7c3]" />{unitLabel && <span className="mt-0.5 block text-center text-[10px] text-[#77736d]">{unitLabel}</span>}</>;
                         })()}
                       </td>
-                      <td className="border-r border-[#efede8] px-2 py-3 text-center text-[#68645e]">{item.unit || "—"}</td>
-                      <td className="border-r border-[#efede8] px-2 py-3"><input type="text" inputMode="decimal" required aria-label="Selling rate for new batch, greater than zero" title="Selling rate must be greater than ₹0.00" value={sellingRateDrafts[item.id] ?? (item.sellingPrice ? String(item.sellingPrice) : "")} placeholder="Required" onPaste={blockInvalidPricePaste} onChange={(event) => { const raw = event.target.value; if (!/^\d*\.?\d{0,2}$/.test(raw)) return; setSellingRateDrafts((previous) => ({ ...previous, [item.id]: raw })); updateItem(item.id, "sellingPrice", Number(raw) || 0); }} onBlur={() => setSellingRateDrafts((previous) => { const next = { ...previous }; delete next[item.id]; return next; })} className="h-11 w-full max-w-28 rounded-lg border border-[#e8e4dd] bg-[#f8f7f4] px-2 text-[#272727] outline-none transition focus:border-[#c58a00] focus:bg-white focus:ring-2 focus:ring-[#f5e7c3]" /></td>
-                      <td className="border-r border-[#efede8] px-2 py-3"><input type="text" inputMode="decimal" required aria-label="Purchase rate for product line, greater than zero" title="Purchase rate must be greater than ₹0.00" value={purchaseRateDrafts[item.id] ?? (item.purchaseRate ? String(item.purchaseRate) : "")} placeholder="Required" onPaste={blockInvalidPricePaste} onChange={(event) => { const raw = event.target.value; if (!/^\d*\.?\d{0,2}$/.test(raw)) return; setPurchaseRateDrafts((previous) => ({ ...previous, [item.id]: raw })); updateItem(item.id, "purchaseRate", Number(raw) || 0); }} onBlur={() => setPurchaseRateDrafts((previous) => { const next = { ...previous }; delete next[item.id]; return next; })} className="h-11 w-full max-w-28 rounded-lg border border-[#e8e4dd] bg-[#f8f7f4] px-2 text-[#272727] outline-none transition focus:border-[#c58a00] focus:bg-white focus:ring-2 focus:ring-[#f5e7c3]" /></td>
-                      <td className="border-r border-[#efede8] px-2 py-3"><input type="text" inputMode="decimal" aria-label="MRP for product batch, greater than selling rate" title="MRP is optional and, when entered, must be greater than the selling rate" value={mrpDrafts[item.id] ?? (item.mrp != null ? String(item.mrp) : "")} placeholder="Optional" onPaste={blockInvalidPricePaste} onChange={(event) => { const raw = event.target.value; if (!/^\d*\.?\d{0,2}$/.test(raw)) return; setMrpDrafts((previous) => ({ ...previous, [item.id]: raw })); updateItem(item.id, "mrp", raw === "" ? null : Number(raw)); }} onBlur={() => setMrpDrafts((previous) => { const next = { ...previous }; delete next[item.id]; return next; })} className="h-11 w-full max-w-24 rounded-lg border border-[#e8e4dd] bg-[#f8f7f4] px-2 text-[#272727] outline-none transition focus:border-[#c58a00] focus:bg-white focus:ring-2 focus:ring-[#f5e7c3]" /></td>
+                      <td className="border-r border-[#efede8] px-2 py-3 text-center text-[#68645e]">{unitLabel || item.unit || "—"}</td>
+                      <td className="border-r border-[#efede8] px-2 py-3"><input type="text" inputMode="decimal" required aria-label={priceColumnLabel("Selling rate", unitLabel) + " for new batch, greater than zero"} title="Selling rate must be greater than ₹0.00" value={sellingRateDrafts[item.id] ?? (item.sellingPrice ? String(item.sellingPrice) : "")} placeholder="Required" onPaste={blockInvalidPricePaste} onChange={(event) => { const raw = event.target.value; if (!/^\d*\.?\d{0,2}$/.test(raw)) return; setSellingRateDrafts((previous) => ({ ...previous, [item.id]: raw })); updateItem(item.id, "sellingPrice", Number(raw) || 0); }} onBlur={() => setSellingRateDrafts((previous) => { const next = { ...previous }; delete next[item.id]; return next; })} className="h-11 w-full max-w-28 rounded-lg border border-[#e8e4dd] bg-[#f8f7f4] px-2 text-[#272727] outline-none transition focus:border-[#c58a00] focus:bg-white focus:ring-2 focus:ring-[#f5e7c3]" />{unitLabel && <span className="mt-0.5 block text-center text-[10px] text-[#77736d]">per {unitLabel}</span>}</td>
+                      <td className="border-r border-[#efede8] px-2 py-3"><input type="text" inputMode="decimal" required aria-label={priceColumnLabel("Purchase rate", unitLabel) + " for product line, greater than zero"} title="Purchase rate must be greater than ₹0.00" value={purchaseRateDrafts[item.id] ?? (item.purchaseRate ? String(item.purchaseRate) : "")} placeholder="Required" onPaste={blockInvalidPricePaste} onChange={(event) => { const raw = event.target.value; if (!/^\d*\.?\d{0,2}$/.test(raw)) return; setPurchaseRateDrafts((previous) => ({ ...previous, [item.id]: raw })); updateItem(item.id, "purchaseRate", Number(raw) || 0); }} onBlur={() => setPurchaseRateDrafts((previous) => { const next = { ...previous }; delete next[item.id]; return next; })} className="h-11 w-full max-w-28 rounded-lg border border-[#e8e4dd] bg-[#f8f7f4] px-2 text-[#272727] outline-none transition focus:border-[#c58a00] focus:bg-white focus:ring-2 focus:ring-[#f5e7c3]" />{unitLabel && <span className="mt-0.5 block text-center text-[10px] text-[#77736d]">per {unitLabel}</span>}</td>
+                      <td className="border-r border-[#efede8] px-2 py-3"><input type="text" inputMode="decimal" aria-label={priceColumnLabel("MRP", unitLabel) + " for product batch, greater than selling rate"} title="MRP is optional and, when entered, must be greater than the selling rate" value={mrpDrafts[item.id] ?? (item.mrp != null ? String(item.mrp) : "")} placeholder="Optional" onPaste={blockInvalidPricePaste} onChange={(event) => { const raw = event.target.value; if (!/^\d*\.?\d{0,2}$/.test(raw)) return; setMrpDrafts((previous) => ({ ...previous, [item.id]: raw })); updateItem(item.id, "mrp", raw === "" ? null : Number(raw)); }} onBlur={() => setMrpDrafts((previous) => { const next = { ...previous }; delete next[item.id]; return next; })} className="h-11 w-full max-w-24 rounded-lg border border-[#e8e4dd] bg-[#f8f7f4] px-2 text-[#272727] outline-none transition focus:border-[#c58a00] focus:bg-white focus:ring-2 focus:ring-[#f5e7c3]" />{unitLabel && <span className="mt-0.5 block text-center text-[10px] text-[#77736d]">per {unitLabel}</span>}</td>
                       <td className="border-r border-[#efede8] px-2 py-3 text-center font-semibold text-[#272727]">{formatCurrency(item.quantity * item.purchaseRate)}</td>
                       <td className="px-2 py-3 text-center"><button type="button" aria-label="Remove product" onClick={() => items.length > 1 ? setItems((prev) => prev.filter((row) => row.id !== item.id)) : showToast("A purchase needs at least one product line.", "error")} className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-red-100 bg-red-50 material-symbols-outlined text-error transition hover:bg-red-100">delete</button></td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
             </div>

@@ -1,12 +1,13 @@
 import React, { useEffect, useRef, useState } from "react";
 import { useApp } from "../context/AppContext";
 import { Product } from "../types";
-import { ApiClientError } from "../services/api";
+import { ApiClientError, ApiUnit } from "../services/api";
 import type { UpdateProductPayload } from "../services/api";
 import { formatCurrency } from "../utils/currency";
 import { UnitEditorModal } from "../components/UnitEditorModal";
 import { NumericTextInput } from "../components/ui/NumericTextInput";
 import { isUnitQuantityValid } from "../utils/unitQuantity";
+import { getUnitPricingLabel, priceColumnLabel, quantityColumnLabel } from "../utils/unitLabels";
 import { DEFAULT_PAGE_SIZE, getPageRecords, getPaginationRange, PaginationControls } from "../components/PaginationControls";
 
 const isUuid = (value: string) =>
@@ -153,6 +154,7 @@ export const ProductEntryView: React.FC = () => {
     deleteProduct,
     masterDataLoading,
     masterDataError,
+    refreshProducts,
     catalogLoading,
     catalogError,
     showToast,
@@ -168,6 +170,14 @@ export const ProductEntryView: React.FC = () => {
   const deletingProductIdsRef = useRef(new Set<string>());
   const [priceViewProduct, setPriceViewProduct] = useState<Product | null>(null);
   const [batchStockInfoOpen, setBatchStockInfoOpen] = useState(false);
+  const [retryingProducts, setRetryingProducts] = useState(false);
+
+  const retryProductLoad = async () => {
+    setRetryingProducts(true);
+    try { await refreshProducts(); }
+    catch { showToast("Unable to load products. Please try again.", "error"); }
+    finally { setRetryingProducts(false); }
+  };
 
   // Drawer state
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -268,6 +278,7 @@ export const ProductEntryView: React.FC = () => {
   const isAdmin = authSession?.user.role === "ADMIN";
   const batchStockTotal = batchDrafts.reduce((sum, batch) => sum + (Number(batch.quantity) || 0), 0);
   const selectedUnit = units.find((unit) => unit.id === formUnitId);
+  const selectedUnitLabel = getUnitPricingLabel(selectedUnit);
   const selectedUnitAllowsDecimals =
     selectedUnit?.allowsDecimals ??
     productBeingEdited?.unitAllowsDecimals ??
@@ -465,7 +476,7 @@ export const ProductEntryView: React.FC = () => {
     const pendingUpdate = readPendingProductUpdate(product.id);
     setPendingRetryAvailable(Boolean(pendingUpdate));
     if (pendingUpdate) {
-      showToast("A previous update has an uncertain result. Confirm it first; any edits in this drawer will need to be applied after reopening.", "error");
+      showToast("We couldn't confirm the previous update. Use Confirm Previous Update before making further changes.", "error");
     }
     setDrawerOpen(true);
   };
@@ -482,7 +493,7 @@ export const ProductEntryView: React.FC = () => {
         clearPendingProductUpdate(editingId);
         setPendingRetryAvailable(false);
         setDrawerOpen(false);
-        showToast("The previous product update was confirmed. Reopen the product to make further changes.");
+        showToast("The earlier update was saved. Reopen the product to edit it again.");
       } catch (error) {
         if (error instanceof ApiClientError && error.status !== undefined && error.status >= 400 && error.status < 500 && !error.message.includes("still resolving")) {
           clearPendingProductUpdate(editingId);
@@ -506,7 +517,7 @@ export const ProductEntryView: React.FC = () => {
     }
     if (!isUuid(formBrandId) || !isUuid(formUnitId)) {
       showToast(
-        "Choose a brand and unit with valid IDs from the API list, then try again.",
+        "Choose a brand and unit from the available lists, then try again.",
         "error",
       );
       return;
@@ -686,15 +697,15 @@ export const ProductEntryView: React.FC = () => {
     id?: string;
     name: string;
     symbol: string | null;
-    allowsDecimals: boolean;
+    measurementType: ApiUnit['measurementType'];
   }) => {
     const unit = payload.id
       ? await updateUnit(payload.id, {
           name: payload.name,
           symbol: payload.symbol,
-          allowsDecimals: payload.allowsDecimals,
+          measurementType: payload.measurementType,
         })
-      : await createUnit(payload.name, payload.symbol, payload.allowsDecimals);
+      : await createUnit(payload.name, payload.symbol, payload.measurementType);
     setFormUnitId(unit.id);
   };
 
@@ -759,7 +770,8 @@ export const ProductEntryView: React.FC = () => {
           role="alert"
           className="rounded-lg border border-error/30 bg-error-container/50 px-3 py-2 text-sm text-error"
         >
-          {masterDataError}
+          {products.length ? "Unable to refresh products. Showing previously loaded information; refresh before making changes." : "Unable to load products. Please try again."}
+          <button type="button" onClick={() => void retryProductLoad()} disabled={retryingProducts} className="ml-3 font-semibold underline disabled:opacity-60">{retryingProducts ? "Loading…" : "Try again"}</button>
         </div>
       )}
       {/* Filter & Search Toolbar */}
@@ -885,7 +897,7 @@ export const ProductEntryView: React.FC = () => {
                     colSpan={6}
                     className="p-8 text-center text-on-surface-variant"
                   >
-                    Loading products from API…
+                    Loading products…
                   </td>
                 </tr>
               )}
@@ -966,15 +978,13 @@ export const ProductEntryView: React.FC = () => {
                     </tr>
                   );
                 })}
-              {!masterDataLoading && !filteredProducts.length && (
+              {!masterDataLoading && !masterDataError && !filteredProducts.length && (
                 <tr>
                   <td
                     colSpan={6}
                     className="p-8 text-center text-on-surface-variant"
                   >
-                    {masterDataError
-                      ? "Products could not be loaded."
-                      : "No products match these filters."}
+                    No products match these filters.
                   </td>
                 </tr>
               )}
@@ -986,18 +996,19 @@ export const ProductEntryView: React.FC = () => {
         <div className="p-space-md bg-surface-container-low flex flex-col sm:flex-row items-center justify-between gap-space-sm font-label-md text-label-md text-on-surface-variant border-t border-outline-variant/20">
           <div className="flex items-center gap-space-xs">
             <span className="font-data-mono-sm text-data-mono-sm">
+              {masterDataLoading || masterDataError ? (masterDataLoading ? "Loading products…" : "Product list unavailable") : <>
               Showing{" "}
               <strong className="text-on-surface font-semibold">
                 {productRange.start}-{productRange.end}
               </strong>{" "}
               of{" "}
               <strong className="text-on-surface font-semibold">
-                {filteredProducts.length}
+                {masterDataLoading || masterDataError ? "—" : filteredProducts.length}
               </strong>{" "}
-              matching products <span className="text-outline">({products.length} total)</span>
+              matching products <span className="text-outline">({products.length} total)</span></>}
             </span>
           </div>
-          <PaginationControls totalRecords={filteredProducts.length} page={safeProductPage} pageSize={DEFAULT_PAGE_SIZE} onPageChange={setProductPage} />
+          {!masterDataLoading && !masterDataError && <PaginationControls totalRecords={filteredProducts.length} page={safeProductPage} pageSize={DEFAULT_PAGE_SIZE} onPageChange={setProductPage} />}
         </div>
       </div>
 
@@ -1263,10 +1274,10 @@ export const ProductEntryView: React.FC = () => {
                       <thead className="bg-surface-container-low">
                         <tr>
                           <th className="px-1.5 py-2 text-center font-label-sm text-label-sm text-on-surface-variant">#</th>
-                          <th className="px-1.5 py-2 font-label-sm text-label-sm text-on-surface-variant">{drawerMode === "edit" ? "Quantity (Available)" : "Quantity"}</th>
-                          <th className="px-1.5 py-2 font-label-sm text-label-sm text-on-surface-variant">Purchase Price</th>
-                          <th className="px-1.5 py-2 font-label-sm text-label-sm text-on-surface-variant">Selling Price</th>
-                          <th className="px-1.5 py-2 font-label-sm text-label-sm text-on-surface-variant">MRP</th>
+                          <th className="px-1.5 py-2 font-label-sm text-label-sm text-on-surface-variant">{quantityColumnLabel(selectedUnitLabel, drawerMode === "edit")}</th>
+                          <th className="px-1.5 py-2 font-label-sm text-label-sm text-on-surface-variant">{priceColumnLabel("Purchase Price", selectedUnitLabel)}</th>
+                          <th className="px-1.5 py-2 font-label-sm text-label-sm text-on-surface-variant">{priceColumnLabel("Selling Price", selectedUnitLabel)}</th>
+                          <th className="px-1.5 py-2 font-label-sm text-label-sm text-on-surface-variant">{priceColumnLabel("MRP", selectedUnitLabel)}</th>
                           <th className="px-1 py-2 text-center font-label-sm text-label-sm text-on-surface-variant">Default</th>
                           <th className="px-1 py-2 text-center font-label-sm text-label-sm text-on-surface-variant">Actions</th>
                         </tr>
@@ -1312,7 +1323,7 @@ export const ProductEntryView: React.FC = () => {
                       <tfoot className="border-t border-outline-variant/40 bg-surface-container-low">
                         <tr>
                           <th className="px-2 py-2.5 text-left font-label-md text-label-md font-semibold text-on-surface">Total</th>
-                          <th className="px-1.5 py-2.5 font-data-mono-md text-data-mono-md font-semibold text-on-surface">{batchStockTotal.toLocaleString()} {selectedUnit?.symbol || selectedUnit?.name || productBeingEdited?.unit || "units"}</th>
+                          <th className="px-1.5 py-2.5 font-data-mono-md text-data-mono-md font-semibold text-on-surface">{batchStockTotal.toLocaleString()} {selectedUnitLabel || productBeingEdited?.unit || "units"}</th>
                           <th colSpan={5} className="px-2 py-2.5" />
                         </tr>
                       </tfoot>
@@ -1464,7 +1475,6 @@ export const ProductEntryView: React.FC = () => {
                         <span className="text-on-surface">
                           {unit.name}
                           {unit.symbol ? ` (${unit.symbol})` : ""}
-                          {unit.allowsDecimals ? " · decimals" : ""}
                         </span>
                         <button
                           type="button"

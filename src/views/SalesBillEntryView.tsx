@@ -6,16 +6,23 @@ import { CartItem } from "../types";
 import { formatCurrency } from "../utils/currency";
 import { normalizeCouponCode } from "../utils/coupons";
 import { NumericTextInput } from "../components/ui/NumericTextInput";
+import { getUnitPricingLabel } from "../utils/unitLabels";
+import {
+  quantityEntryScale,
+  quantityEntryUnitLabel,
+  quantityEntryUsesWholeNumbers,
+  SMALL_QUANTITY_UNITS_PER_BASE_UNIT,
+  type LiquidQuantityEntryUnit,
+} from "../utils/saleQuantityDisplay";
 import {
   isUnitQuantityInputValid,
   isUnitQuantityValid,
 } from "../utils/unitQuantity";
 
-const isKilogramProduct = (product?: { unit?: string; unitName?: string }) => {
-  const name = product?.unitName?.trim().toLowerCase();
-  const unit = product?.unit?.trim().toLowerCase();
-  return name === "kilogram" || name === "kilograms" || unit === "kg";
-};
+const isWeightProduct = (product?: { unitMeasurementType?: string }) =>
+  product?.unitMeasurementType === "WEIGHT";
+const isLiquidProduct = (product?: { unitMeasurementType?: string }) =>
+  product?.unitMeasurementType === "LIQUID";
 
 type ThermalReceipt = {
   invoiceNumber: string;
@@ -139,7 +146,15 @@ export const SalesBillEntryView: React.FC = () => {
   const [quantityDrafts, setQuantityDrafts] = useState<Record<string, string>>(
     {},
   );
+  const [liquidQuantityEntryUnits, setLiquidQuantityEntryUnits] = useState<Record<string, LiquidQuantityEntryUnit>>({});
   const [priceDrafts, setPriceDrafts] = useState<Record<string, string>>({});
+
+  const getLiquidEntryUnit = (rowId: string): LiquidQuantityEntryUnit =>
+    liquidQuantityEntryUnits[rowId] ?? "L";
+  const getEntryScale = (product: { unitMeasurementType?: string } | undefined, rowId: string) =>
+    quantityEntryScale(product?.unitMeasurementType, getLiquidEntryUnit(rowId));
+  const getEntryUnitLabel = (product: { unitMeasurementType?: string; unit?: string; unitName?: string } | undefined, rowId: string) =>
+    quantityEntryUnitLabel(product?.unitMeasurementType, getLiquidEntryUnit(rowId), product?.unitName || product?.unit || "unit");
 
   // Discounts & Coupons
   const [billDiscount, setBillDiscount] = useState(0);
@@ -201,13 +216,11 @@ export const SalesBillEntryView: React.FC = () => {
     if (!item.productId) return totals;
     const product = products.find((entry) => entry.id === item.productId);
     if (!product) return totals;
-    const unitText = `${product.unitName || ""} ${product.unit || ""}`.trim().toLowerCase();
-    const isKilogram = isKilogramProduct(product);
-    const isLitre = /litre|liter|\bl\b/.test(unitText);
-    const unitLabel = isKilogram
+    const isWeight = isWeightProduct(product);
+    const unitLabel = isWeight
       ? "kg"
-      : isLitre
-        ? "L"
+      : product.unitMeasurementType === "LIQUID"
+        ? product.unit || product.unitName || "L"
         : product.unit.match(/\(([^)]+)\)/)?.[1] || product.unitName || product.unit || "unit";
     const key = product.unitId || unitLabel.toLowerCase();
     const existing = totals.get(key);
@@ -298,8 +311,8 @@ export const SalesBillEntryView: React.FC = () => {
       .filter((item) => item.id !== rowId && item.productId === product.id)
       .reduce((sum, item) => sum + item.quantity, 0);
     const requestedQuantity = row?.productId && row.productId !== product.id ? 1 : row?.quantity ?? 1;
-    const stockQuantity = Math.round((product.batches || []).reduce((sum, batch) => sum + batch.remainingQuantity, 0) * 1000) / 1000;
-    const requestedTotal = Math.round((otherQuantity + requestedQuantity) * 1000) / 1000;
+    const stockQuantity = Math.round((product.batches || []).reduce((sum, batch) => sum + batch.remainingQuantity, 0) * SMALL_QUANTITY_UNITS_PER_BASE_UNIT) / SMALL_QUANTITY_UNITS_PER_BASE_UNIT;
+    const requestedTotal = Math.round((otherQuantity + requestedQuantity) * SMALL_QUANTITY_UNITS_PER_BASE_UNIT) / SMALL_QUANTITY_UNITS_PER_BASE_UNIT;
     if (requestedTotal > Math.min(product.quantity, stockQuantity)) {
       const message = `Only ${Math.min(product.quantity, stockQuantity)} ${product.unit || "units"} of ${product.name} are available in batches.`;
       setStockWarning(message);
@@ -327,6 +340,7 @@ export const SalesBillEntryView: React.FC = () => {
         : [...nextItems, createBlankCartItem()];
     });
     setSelectedSellingPriceByRow((previous) => ({ ...previous, [selectedItem.id]: defaultPriceGroup?.key || "" }));
+    setLiquidQuantityEntryUnits((previous) => ({ ...previous, [selectedItem.id]: "L" }));
     setQuantityDrafts((previous) => { const next = { ...previous }; delete next[rowId]; return next; });
     setPriceDrafts((previous) => { const next = { ...previous }; delete next[rowId]; return next; });
     setStockWarning("");
@@ -428,7 +442,7 @@ export const SalesBillEntryView: React.FC = () => {
           {matchingProducts.map((product, index) => {
             const otherQuantity = cartItems.filter((item) => item.id !== rowId && item.productId === product.id).reduce((sum, item) => sum + item.quantity, 0);
             const batchQuantity = (product.batches || []).reduce((sum, batch) => sum + batch.remainingQuantity, 0);
-            const available = Math.max(0, Math.round((Math.min(product.quantity, batchQuantity) - otherQuantity) * 1000) / 1000);
+            const available = Math.max(0, Math.round((Math.min(product.quantity, batchQuantity) - otherQuantity) * SMALL_QUANTITY_UNITS_PER_BASE_UNIT) / SMALL_QUANTITY_UNITS_PER_BASE_UNIT);
             const disabled = available <= 0 && selectedProductId !== product.id;
             return <button key={product.id} type="button" role="option" aria-selected={activeProductOptionIndex === index} disabled={disabled} onMouseDown={(event) => event.preventDefault()} onMouseEnter={() => setActiveProductOptionIndex(index)} onClick={() => handleSelectCartProduct(rowId, product.id)} className={`flex w-full items-center justify-between gap-3 border-b border-[#f0ede7] px-3 py-2 text-left last:border-b-0 ${disabled ? "cursor-not-allowed opacity-50" : activeProductOptionIndex === index ? "bg-[#fff1c9]" : "hover:bg-[#faf8f4]"}`}>
               <span className="min-w-0"><span className="block truncate text-sm font-semibold text-[#272727]">{product.name}</span><span className="block truncate text-xs text-[#77736d]">{[product.brand, product.sku, product.unitName || product.unit].filter(Boolean).join(" · ")}</span></span>
@@ -473,16 +487,18 @@ export const SalesBillEntryView: React.FC = () => {
       if (!product) continue;
 
       const rawDraft = quantityDrafts[item.id];
-      const gramEntry = isKilogramProduct(product);
-      const validDraft = rawDraft !== undefined && (gramEntry
+      const gramEntry = isWeightProduct(product);
+      const scale = getEntryScale(product, item.id);
+      const wholeEntry = quantityEntryUsesWholeNumbers(product.unitMeasurementType, getLiquidEntryUnit(item.id));
+      const validDraft = rawDraft !== undefined && (wholeEntry
         ? /^\d+$/.test(rawDraft)
         : isUnitQuantityInputValid(rawDraft, product.unitAllowsDecimals));
       const requested = validDraft
-        ? Number(rawDraft) / (gramEntry ? 1000 : 1)
+        ? Number(rawDraft) / scale
         : item.quantity;
       if (rawDraft !== undefined && (!validDraft || requested <= 0)) {
-        errors[item.id] = gramEntry
-          ? "Enter grams as a whole number greater than zero."
+        errors[item.id] = wholeEntry
+          ? `Enter ${gramEntry ? "grams" : "millilitres"} as a whole number greater than zero.`
           : product.unitAllowsDecimals
             ? "Enter a quantity greater than zero with up to 3 decimal places."
             : "Enter a positive whole-number quantity.";
@@ -547,11 +563,12 @@ export const SalesBillEntryView: React.FC = () => {
     if (draft === undefined) return false;
     const product = products.find((entry) => entry.id === item.productId);
     if (!product) return true;
-    const gramEntry = isKilogramProduct(product);
-    const valid = gramEntry
+    const scale = getEntryScale(product, item.id);
+    const wholeEntry = quantityEntryUsesWholeNumbers(product.unitMeasurementType, getLiquidEntryUnit(item.id));
+    const valid = wholeEntry
       ? /^\d+$/.test(draft)
       : isUnitQuantityInputValid(draft, product.unitAllowsDecimals);
-    const quantity = Number(draft) / (gramEntry ? 1000 : 1);
+    const quantity = Number(draft) / scale;
     return !draft || !valid || !Number.isFinite(quantity) || quantity <= 0;
   });
 
@@ -664,7 +681,7 @@ export const SalesBillEntryView: React.FC = () => {
           batchQuantities.set(batch.id, (batchQuantities.get(batch.id) || 0) + allocation);
           allocations.push({ batchId: batch.id, quantity: allocation });
         }
-        remaining = Math.round((remaining - allocation) * 1000) / 1000;
+        remaining = Math.round((remaining - allocation) * SMALL_QUANTITY_UNITS_PER_BASE_UNIT) / SMALL_QUANTITY_UNITS_PER_BASE_UNIT;
         if (remaining <= 0) break;
       }
       if (remaining > 0) {
@@ -696,12 +713,13 @@ export const SalesBillEntryView: React.FC = () => {
       if (draft === undefined) return false;
       const product = products.find((entry) => entry.id === item.productId);
       const allowsDecimals = product?.unitAllowsDecimals ?? false;
-      const gramEntry = isKilogramProduct(product);
+      const wholeEntry = quantityEntryUsesWholeNumbers(product?.unitMeasurementType, getLiquidEntryUnit(item.id));
+      const scale = getEntryScale(product, item.id);
       const enteredQuantity = Number(draft);
-      const quantity = gramEntry ? enteredQuantity / 1000 : enteredQuantity;
+      const quantity = enteredQuantity / scale;
       return (
         !draft ||
-        (gramEntry ? !/^\d+$/.test(draft) : !isUnitQuantityInputValid(draft, allowsDecimals)) ||
+        (wholeEntry ? !/^\d+$/.test(draft) : !isUnitQuantityInputValid(draft, allowsDecimals)) ||
         quantity <= 0 ||
         quantity > getCartBatchAvailability(item)
       );
@@ -805,8 +823,10 @@ export const SalesBillEntryView: React.FC = () => {
     const itemNames = selectedCartItems
       .map((item) => {
         const product = products.find((entry) => entry.id === item.productId);
-        const gramEntry = isKilogramProduct(product);
-        return `${item.name} (×${gramEntry ? `${Math.round(item.quantity * 1000)} g` : `${item.quantity} ${product?.unitName || product?.unit || ""}`})`;
+        const scale = getEntryScale(product, item.id);
+        const unitLabel = getEntryUnitLabel(product, item.id);
+        const quantity = scale === 1 ? item.quantity : Math.round(item.quantity * scale);
+        return `${item.name} (×${quantity} ${unitLabel})`;
       })
       .join(", ");
     const createdAt = new Date();
@@ -838,10 +858,10 @@ export const SalesBillEntryView: React.FC = () => {
           }];
     const receiptItems = selectedCartItems.map((item) => {
       const product = products.find((entry) => entry.id === item.productId);
-      const gramEntry = isKilogramProduct(product);
-      const quantity = gramEntry
-        ? `${new Intl.NumberFormat("en-IN", { maximumFractionDigits: 0 }).format(Math.round(item.quantity * 1000))} g`
-        : `${new Intl.NumberFormat("en-IN", { maximumFractionDigits: 3 }).format(item.quantity)} ${product?.unitName || product?.unit || ""}`.trim();
+      const scale = getEntryScale(product, item.id);
+      const unitLabel = getEntryUnitLabel(product, item.id);
+      const displayedQuantity = scale === 1 ? item.quantity : Math.round(item.quantity * scale);
+      const quantity = `${new Intl.NumberFormat("en-IN", { maximumFractionDigits: scale === 1 ? 3 : 0 }).format(displayedQuantity)} ${unitLabel}`.trim();
       return {
         name: item.name,
         quantity,
@@ -893,11 +913,11 @@ export const SalesBillEntryView: React.FC = () => {
             sku: product.sku,
             unit: product.unit,
             quantity,
-            ...(isKilogramProduct(product)
+            ...(getEntryScale(product, item.id) > 1
               ? {
-                  displayQuantity: Math.round(quantity * 1000),
-                  displayUnitName: "Gram",
-                  displayUnitSymbol: "g",
+                  displayQuantity: Math.round(quantity * getEntryScale(product, item.id)),
+                  displayUnitName: isWeightProduct(product) ? "Gram" : "Millilitre",
+                  displayUnitSymbol: isWeightProduct(product) ? "g" : "ml",
                 }
               : {}),
             sellingPrice: item.price,
@@ -1002,14 +1022,15 @@ export const SalesBillEntryView: React.FC = () => {
                   const selectedPriceGroup = batchPriceGroups.find((group) => group.key === selectedPriceGroupKey);
                   const maximumCartQuantity = getCartBatchAvailability(item);
                   const allowsDecimals = product?.unitAllowsDecimals ?? false;
-                  const gramEntry = isKilogramProduct(product);
-                  const quantityScale = gramEntry ? 1000 : 1;
-                  const minimumInputQuantity = gramEntry ? 1 : allowsDecimals ? 0.001 : 1;
+                  const quantityScale = getEntryScale(product, item.id);
+                  const wholeEntry = quantityEntryUsesWholeNumbers(product?.unitMeasurementType, getLiquidEntryUnit(item.id));
+                  const minimumInputQuantity = wholeEntry ? 1 : allowsDecimals ? 0.001 : 1;
                   const minimumQuantity = minimumInputQuantity / quantityScale;
-                  const quantityIncrement = (gramEntry ? 1 : allowsDecimals ? 0.1 : 1) / quantityScale;
-                  const displayUnit = gramEntry ? "g" : product?.unitName || product?.unit || "unit";
+                  const quantityIncrement = (wholeEntry ? 1 : allowsDecimals ? 0.1 : 1) / quantityScale;
+                  const displayUnit = getEntryUnitLabel(product, item.id);
+                  const priceUnitLabel = getUnitPricingLabel(product);
                   const inputQuantity =
-                    quantityDrafts[item.id] ?? String(gramEntry ? Math.round(item.quantity * quantityScale) : item.quantity);
+                    quantityDrafts[item.id] ?? String(quantityScale > 1 ? Math.round(item.quantity * quantityScale) : item.quantity);
                   return (
                     <tr
                       key={item.id}
@@ -1071,7 +1092,7 @@ export const SalesBillEntryView: React.FC = () => {
                                         ...it,
                                         quantity: Math.max(
                                           minimumQuantity,
-                                          Math.round((it.quantity - quantityIncrement) * 1000) / 1000,
+                                          Math.round((it.quantity - quantityIncrement) * SMALL_QUANTITY_UNITS_PER_BASE_UNIT) / SMALL_QUANTITY_UNITS_PER_BASE_UNIT,
                                         ),
                                       }
                                     : it,
@@ -1083,7 +1104,7 @@ export const SalesBillEntryView: React.FC = () => {
                           </button>
                           <NumericTextInput
                             disabled={!product}
-                            maxDecimals={gramEntry ? 0 : allowsDecimals ? 3 : 0}
+                            maxDecimals={wholeEntry ? 0 : allowsDecimals ? 3 : 0}
                             aria-label={`Quantity in ${displayUnit}`}
                             className="w-16 text-center font-data-mono-md text-data-mono-md bg-transparent text-on-surface focus:outline-none"
                             value={inputQuantity}
@@ -1094,7 +1115,7 @@ export const SalesBillEntryView: React.FC = () => {
                               }));
                               const entered = Number(raw);
                               const requested = entered / quantityScale;
-                              const validInput = gramEntry
+                              const validInput = wholeEntry
                                 ? /^\d+$/.test(raw)
                                 : isUnitQuantityInputValid(raw, allowsDecimals);
                               if (!raw || !validInput) {
@@ -1122,7 +1143,7 @@ export const SalesBillEntryView: React.FC = () => {
                               if (raw === undefined) return;
                               const entered = Number(raw);
                               const requested = entered / quantityScale;
-                              const validInput = gramEntry
+                              const validInput = wholeEntry
                                 ? /^\d+$/.test(raw)
                                 : isUnitQuantityInputValid(raw, allowsDecimals);
                               if (
@@ -1183,8 +1204,8 @@ export const SalesBillEntryView: React.FC = () => {
                                             it.quantity + quantityIncrement,
                                           Math.round(
                                             (it.quantity + quantityIncrement) *
-                                              1000,
-                                          ) / 1000,
+                                              SMALL_QUANTITY_UNITS_PER_BASE_UNIT,
+                                          ) / SMALL_QUANTITY_UNITS_PER_BASE_UNIT,
                                         ),
                                       }
                                     : it,
@@ -1196,6 +1217,20 @@ export const SalesBillEntryView: React.FC = () => {
                             +
                           </button>
                         </div>
+                        {isLiquidProduct(product) && (
+                          <select
+                            aria-label={`Quantity unit for ${item.name}`}
+                            value={getLiquidEntryUnit(item.id)}
+                            onChange={(event) => {
+                              setLiquidQuantityEntryUnits((previous) => ({ ...previous, [item.id]: event.target.value as LiquidQuantityEntryUnit }));
+                              setQuantityDrafts((previous) => { const next = { ...previous }; delete next[item.id]; return next; });
+                            }}
+                            className="mt-1 h-6 w-full rounded border border-[#dedbd6] bg-white px-1 text-center text-[11px] text-[#68645e] outline-none focus:border-[#c58a00]"
+                          >
+                            <option value="L">Litres (L)</option>
+                            <option value="ml">Millilitres (ml)</option>
+                          </select>
+                        )}
                         {cartStockErrorsByRow[item.id] && (
                           <p role="alert" className="mt-1 max-w-48 text-xs text-error">
                             {cartStockErrorsByRow[item.id]}
@@ -1234,6 +1269,7 @@ export const SalesBillEntryView: React.FC = () => {
                             });
                           }}
                         />
+                        {priceUnitLabel && <span className="block text-[10px] text-[#77736d]">per {priceUnitLabel}</span>}
                       </td>
                       <td className="py-2 px-space-md text-right font-data-mono-md text-data-mono-md font-semibold text-on-surface">
                         {formatCurrency(net)}

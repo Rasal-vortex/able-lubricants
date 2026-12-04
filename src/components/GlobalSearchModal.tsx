@@ -88,7 +88,7 @@ export const GlobalSearchModal: React.FC = () => {
           {!q ? (
             <div className="p-6 text-center text-on-surface-variant font-body-sm text-body-sm">
               <span className="material-symbols-outlined text-[32px] text-outline mb-1">manage_search</span>
-              <p>Type to search across the entire LedgerBill ERP database</p>
+              <p>Search across Able Lubes</p>
               <div className="flex items-center justify-center gap-2 mt-2 font-data-mono-sm text-[11px] text-outline">
                 <span className="bg-surface-container-low px-2 py-0.5 rounded">Products</span>
                 <span className="bg-surface-container-low px-2 py-0.5 rounded">Sales Bills</span>

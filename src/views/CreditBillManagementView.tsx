@@ -1003,7 +1003,7 @@ export const CreditBillManagementView: React.FC = () => {
                 <div className="min-h-[78px] rounded-xl bg-surface-container-low p-2.5"><span className="block text-xs text-on-surface-variant">Cash refund to return</span><strong className="mt-1 block text-xl text-on-surface">{formatCurrency(actualReceivedAmount)}</strong></div>
               </div></section>
               {cancelModalBill.saleItems?.length ? <div><h3 className="mb-1.5 text-sm font-semibold text-on-surface">Stock to restore</h3><ul className="max-h-24 divide-y divide-outline-variant/20 overflow-y-auto rounded-lg border border-outline-variant/20">{cancelModalBill.saleItems.map((item, index) => <li key={`${item.productName}-${index}`} className="flex justify-between gap-4 px-3 py-1 text-sm"><span className="truncate text-on-surface">{item.productName}</span><strong className="shrink-0 text-on-surface">{item.quantity} {item.unitSymbol || item.unitName}</strong></li>)}</ul></div> : null}
-              {cancelDetailsLoading && <p role="status" className="text-xs text-on-surface-variant">Refreshing latest payment details…</p>}
+              {cancelDetailsLoading && <p role="status" className="text-xs text-on-surface-variant">Checking the latest payments…</p>}
               {cancelDetailsError && <p role="alert" className="text-xs text-error">{cancelDetailsError}</p>}
               {cancelRefreshNotice && <p role="status" className="text-xs text-on-surface-variant">{cancelRefreshNotice}</p>}
               {!isCancellationAllowed(cancelModalBill) && <p role="alert" className="text-xs text-error">The credit bill cancellation period has expired.</p>}

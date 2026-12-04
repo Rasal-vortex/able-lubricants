@@ -453,7 +453,7 @@ export const PartyLedgerManagementView: React.FC = () => {
           ...current,
           purchases: current.purchases.map((purchase) => purchase.id === purchaseId ? { ...purchase, status: 'CANCELLED' } : purchase),
         } : current);
-        showToast(error instanceof Error ? `Purchase cancelled, but the ledger could not refresh: ${error.message}` : 'Purchase cancelled, but the ledger could not refresh.', 'error');
+        showToast('Purchase cancelled successfully. Refresh the page to view the latest supplier balance.', 'warning');
       }
     } finally {
       cancellingPurchaseIdRef.current = null;

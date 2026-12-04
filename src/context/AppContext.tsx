@@ -242,6 +242,7 @@ const mapProduct = (product: ApiProduct): Product => ({
   unit: product.unitSymbol || (typeof product.unit === 'object' ? product.unit?.symbol : undefined) || product.unitName || (typeof product.unit === 'string' ? product.unit : undefined) || (typeof product.unit === 'object' ? product.unit?.name : undefined) || '',
   unitName: product.unitName || (typeof product.unit === 'object' ? product.unit?.name : undefined) || (typeof product.unit === 'string' ? product.unit : undefined) || product.unitSymbol || '',
   unitAllowsDecimals: product.unitAllowsDecimals ?? (typeof product.unit === 'object' ? product.unit?.allowsDecimals : undefined) ?? false,
+  unitMeasurementType: product.unitMeasurementType ?? (typeof product.unit === 'object' ? product.unit?.measurementType : undefined) ?? 'QUANTITY',
   sellingPrice: Number(product.sellingPrice),
   purchaseRate: Number(product.purchaseRate),
   mrp: Number(product.mrp),
@@ -315,8 +316,8 @@ interface AppContextType {
   brands: ApiBrand[];
   units: ApiUnit[];
   createBrand: (name: string) => Promise<ApiBrand>;
-  createUnit: (name: string, symbol: string | null, allowsDecimals: boolean) => Promise<ApiUnit>;
-  updateUnit: (id: string, payload: { name: string; symbol: string | null; allowsDecimals: boolean }) => Promise<ApiUnit>;
+  createUnit: (name: string, symbol: string | null, measurementType: ApiUnit['measurementType']) => Promise<ApiUnit>;
+  updateUnit: (id: string, payload: { name: string; symbol: string | null; measurementType: ApiUnit['measurementType'] }) => Promise<ApiUnit>;
   addProduct: (product: CreateProductPayload) => Promise<Product>;
   updateProduct: (id: string, updates: UpdateProductPayload) => Promise<void>;
   adjustProductStock: (
@@ -484,8 +485,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const refreshProducts = async (): Promise<void> => {
     if (!authSession) return;
-    const result = await getProducts(authSession.token);
-    setProducts(result.map(mapProduct));
+    setMasterDataLoading(true);
+    setMasterDataError(null);
+    try {
+      const result = await getProducts(authSession.token);
+      setProducts(result.map(mapProduct));
+    } catch (error) {
+      setMasterDataError(error instanceof Error ? error.message : 'Unable to load products. Please try again.');
+      throw error;
+    } finally {
+      setMasterDataLoading(false);
+    }
   };
 
   useEffect(() => {
@@ -636,7 +646,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const login = async (email: string, password: string, expectedRole: UserRole) => {
     const session = await loginRequest(email, password);
     if (!session.token || !session.user?.id || !session.user?.role) {
-      throw new Error('The API returned incomplete login details.');
+      throw new Error('Sign-in could not be completed. Please try again.');
     }
     if (session.user.role !== expectedRole) {
       throw new Error(`This account is ${session.user.role === 'ADMIN' ? 'an Admin' : 'a Staff'} account. Select the matching account type.`);
@@ -659,37 +669,39 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const existing = brands.find((brand) => brand.name.trim().toLowerCase() === name.trim().toLowerCase());
     if (existing) return existing;
     const created = await createBrandRequest(authSession.token, name.trim());
-    if (!isUuid(created.id)) throw new Error('The API created the brand but did not return a valid brand UUID.');
+    if (!isUuid(created.id)) throw new Error('Unable to confirm the new brand. Refresh and check the list.');
     setBrands((previous) => [created, ...previous]);
     showToast(`Brand "${created.name}" added.`);
     return created;
   };
 
-  const createUnit = async (name: string, symbol: string | null, allowsDecimals: boolean) => {
+  const createUnit = async (name: string, symbol: string | null, measurementType: ApiUnit['measurementType']) => {
     if (!authSession) throw new Error('Sign in to add units.');
     const existing = units.find((unit) => unit.name.trim().toLowerCase() === name.trim().toLowerCase());
     if (existing) throw new Error('A unit with this name already exists.');
-    const created = await createUnitRequest(authSession.token, { name: name.trim(), symbol: symbol?.trim() || null, allowsDecimals });
-    if (!isUuid(created.id)) throw new Error('The API created the unit but did not return a valid unit UUID.');
+    const created = await createUnitRequest(authSession.token, { name: name.trim(), symbol: symbol?.trim() || null, measurementType });
+    if (!isUuid(created.id)) throw new Error('Unable to confirm the new unit. Refresh and check the list.');
     setUnits((previous) => [created, ...previous]);
     showToast(`Unit "${created.name}" added.`);
     return created;
   };
 
-  const updateUnit = async (id: string, payload: { name: string; symbol: string | null; allowsDecimals: boolean }) => {
+  const updateUnit = async (id: string, payload: { name: string; symbol: string | null; measurementType: ApiUnit['measurementType'] }) => {
     if (!authSession) throw new Error('Sign in to update units.');
     const existing = units.find((unit) => unit.id !== id && unit.name.trim().toLowerCase() === payload.name.trim().toLowerCase());
     if (existing) throw new Error('A unit with this name already exists.');
     const updated = await updateUnitRequest(authSession.token, id, {
       name: payload.name.trim(),
       symbol: payload.symbol?.trim() || null,
-      allowsDecimals: payload.allowsDecimals,
+      measurementType: payload.measurementType,
     });
     setUnits((previous) => previous.map((unit) => unit.id === id ? updated : unit));
     setProducts((previous) => previous.map((product) => product.unitId === id ? {
       ...product,
       unit: updated.symbol || updated.name,
+      unitName: updated.name,
       unitAllowsDecimals: updated.allowsDecimals ?? false,
+      unitMeasurementType: updated.measurementType,
     } : product));
     showToast(`Unit "${updated.name}" updated.`);
     return updated;
@@ -746,7 +758,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
     const current = await getProductRequest(authSession.token, id);
     const currentQuantity = Number(current.currentStock);
-    if (!Number.isFinite(currentQuantity)) throw new Error('The API returned an invalid current stock quantity.');
+    if (!Number.isFinite(currentQuantity)) throw new Error('Unable to confirm the current stock quantity.');
     const delta = desiredQuantity - currentQuantity;
     if (Math.abs(delta) < 0.0005) {
       setProducts((previous) => previous.map((product) => product.id === id ? { ...product, quantity: currentQuantity } : product));
@@ -775,7 +787,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       const adjustment = await createStockAdjustmentRequest(authSession.token, payload);
       const stockAfter = Number(adjustment.stockAfter);
-      if (!Number.isFinite(stockAfter)) throw new Error('The API did not return the updated stock quantity.');
+      if (!Number.isFinite(stockAfter)) throw new Error('Unable to confirm the updated stock. Refresh and check the quantity.');
       setProducts((previous) => previous.map((product) => product.id === id ? { ...product, quantity: stockAfter } : product));
       try {
         const refreshed = await getProductRequest(authSession.token, id);

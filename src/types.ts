@@ -29,6 +29,7 @@ export interface Product {
   brandId?: string;
   unitId: string;
   unitAllowsDecimals: boolean;
+  unitMeasurementType?: 'QUANTITY' | 'WEIGHT' | 'LIQUID';
   hsn: string;
   brand: string;
   unit: string;

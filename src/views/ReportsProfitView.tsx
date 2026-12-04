@@ -16,6 +16,7 @@ export const ReportsProfitView: React.FC = () => {
   const [from, setFrom] = useState(today.slice(0, 8) + '01');
   const [to, setTo] = useState(today);
   const [apiProfit, setApiProfit] = useState<any>(null);
+  const [profitReportError, setProfitReportError] = useState<string | null>(null);
   const [profitLoading, setProfitLoading] = useState(false);
   const [apiExpenseReport, setApiExpenseReport] = useState<any>(null);
   const [expenseLoading, setExpenseLoading] = useState(false);
@@ -37,11 +38,12 @@ export const ReportsProfitView: React.FC = () => {
     if (!['profit', 'daily', 'sales'].includes(report) || !authSession) { setApiProfit(null); return; }
     let cancelled = false;
     setApiProfit(null);
+    setProfitReportError(null);
     setProfitLoading(true);
     void getProfitReport(authSession.token, from, to).then((result) => {
       if (!cancelled) setApiProfit(result);
     }).catch((error) => {
-      if (!cancelled) { setApiProfit(null); showToast(error instanceof Error ? error.message : 'Profit report could not be loaded.', 'error'); }
+      if (!cancelled) { setApiProfit(null); setProfitReportError(error instanceof Error ? error.message : 'Unable to load the report. Please try again.'); }
     }).finally(() => { if (!cancelled) setProfitLoading(false); });
     return () => { cancelled = true; };
   }, [report, authSession, from, to, showToast]);
@@ -70,13 +72,13 @@ export const ReportsProfitView: React.FC = () => {
     setPurchaseReportLoading(true);
     void getPurchaseReport(authSession.token, from, to).then((result) => {
       if (result.postedPurchaseTotal == null || !Number.isFinite(Number(result.postedPurchaseTotal))) {
-        throw new Error('Posted purchase total is unavailable from the reporting API.');
+        throw new Error('Unable to load purchase totals.');
       }
       if (!cancelled) setApiPurchaseReport(result);
     }).catch((error) => {
       if (!cancelled) {
         setApiPurchaseReport(null);
-        const message = error instanceof Error ? error.message : 'Purchase report could not be loaded.';
+        const message = 'Unable to load purchase totals.';
         setPurchaseReportError(message);
         showToast(message, 'error');
       }
@@ -229,7 +231,7 @@ export const ReportsProfitView: React.FC = () => {
                 <div className="relative mt-2 text-2xl font-bold tracking-tight text-[#262522]">
                   {(report === 'daily' || report === 'profit') && label === 'Net Sales' && !profitTotals
                     ? profitLoading ? <LoaderOne /> : '—'
-                    : report === 'daily' && label === 'Net profit' && !profitTotals
+                    : (report === 'daily' || report === 'profit') && label === 'Net profit' && !profitTotals
                     ? profitLoading ? <LoaderOne /> : '—'
                     : label === 'Purchases' && purchaseReportLoading
                       ? <LoaderOne />
@@ -258,7 +260,7 @@ export const ReportsProfitView: React.FC = () => {
         <section className="overflow-hidden rounded-2xl border border-[#e9e3d9] bg-white shadow-[0_3px_12px_rgba(37,27,12,.06)]">
           <div className="flex items-center justify-between border-b border-[#eee8df] px-4 py-3">
             <h2 className="text-sm font-bold text-[#272727]">{report === 'daily' ? 'Daily summary' : report === 'profit' ? 'Product profit details' : `${columns[0]} report`}</h2>
-            <span className="text-xs text-[#77736d]">{report === 'purchases' && purchaseReportLoading ? 'Loading purchase activity…' : report === 'purchases' && purchaseReportError ? 'Purchase activity unavailable' : `${reportRows.length} ${reportRows.length === 1 ? 'record' : 'records'}`}</span>
+            <span className="text-xs text-[#77736d]">{report === 'purchases' && purchaseReportLoading ? 'Loading purchase activity…' : report === 'purchases' && purchaseReportError ? 'Purchase activity unavailable' : profitReportError && ['daily', 'sales', 'profit'].includes(report) ? 'Report data unavailable' : `${reportRows.length} ${reportRows.length === 1 ? 'record' : 'records'}`}</span>
           </div>
           <div className="overflow-x-auto">
             <table className="w-full min-w-[680px] text-left">
@@ -266,8 +268,10 @@ export const ReportsProfitView: React.FC = () => {
               <tbody className="divide-y divide-[#efede8] text-sm text-[#272727]">
                 {(profitLoading || expenseLoading || (report === 'purchases' && purchaseReportLoading)) ? (
                   <tr><td colSpan={columns.length} className="px-4 py-14 text-center"><LoaderOne /></td></tr>
+                ) : (report === 'daily' || report === 'sales' || report === 'profit') && profitReportError ? (
+                  <tr><td colSpan={columns.length} className="px-4 py-14 text-center text-sm text-red-700">Unable to load report data. Change the date range to try again.</td></tr>
                 ) : report === 'purchases' && purchaseReportError ? (
-                  <tr><td colSpan={columns.length} className="px-4 py-14 text-center text-sm text-red-700">Purchase report could not be loaded: {purchaseReportError}</td></tr>
+                  <tr><td colSpan={columns.length} className="px-4 py-14 text-center text-sm text-red-700">{purchaseReportError || 'Unable to load purchase totals.'}</td></tr>
                 ) : reportRows.length ? (
                   pageReportRows.map((row, i) => <tr key={(safeReportPage - 1) * DEFAULT_PAGE_SIZE + i} className="transition hover:bg-[#fffdf8]">{row.map((cell, j) => <td key={j} className="px-4 py-3">{cell}</td>)}</tr>)
                 ) : (
