@@ -885,7 +885,9 @@ export const DailySalesManagementView: React.FC = () => {
   const transactionRange = getPaginationRange(activeReturnRows.length, safeTransactionPage, pageSize);
   const creditReturnsTab = activeTab === 'credit-returns';
   const returnTableColumnCount = creditReturnsTab ? 8 : 7;
-  const printPaymentsTotal = matchingSales.reduce((sum, sale) => sum + sale.amount, 0);
+  const displayedNetCollection = (sale: (typeof matchingSales)[number]) =>
+    sale.amount + (!sale.isCreditRepayment && !sale.isCollectionAdjustment ? Number(sale.couponAmount || 0) : 0);
+  const printPaymentsTotal = matchingSales.reduce((sum, sale) => sum + displayedNetCollection(sale), 0);
   const printExpensesTotal = matchingExpenses.reduce((sum, expense) => sum + expense.amount, 0);
 console.log(pageSales,"pageSales");
 
@@ -992,7 +994,7 @@ console.log(pageSales,"pageSales");
   const handleExportDaySheet = () => {
     const salesRows = [
       ['Date & Time', 'Bill Number', 'Customer', 'Product', 'Net Collection (INR)', 'Net Sales (INR)', 'Bill Total (INR)', 'Discount Given (INR)', 'Payment Mode'],
-      ...filteredSales.map((sale) => [formatSaleDateTime(sale.dateTime), sale.billNumber, sale.customerName, sale.itemsList, formatCurrency(sale.amount), formatCurrency(sale.netSalesAmount ?? sale.billTotal ?? 0), sale.isCreditRepayment && sale.billTotal !== undefined ? formatCurrency(sale.billTotal) : '', (sale.discountAmount || 0) > 0 ? formatCurrency(sale.discountAmount || 0) : '', sale.paymentMode]),
+      ...filteredSales.map((sale) => [formatSaleDateTime(sale.dateTime), sale.billNumber, sale.customerName, sale.itemsList, formatCurrency(displayedNetCollection(sale)), formatCurrency(sale.netSalesAmount ?? sale.billTotal ?? 0), sale.isCreditRepayment && sale.billTotal !== undefined ? formatCurrency(sale.billTotal) : '', (sale.discountAmount || 0) > 0 ? formatCurrency(sale.discountAmount || 0) : '', sale.paymentMode]),
     ];
     const expenseRows = [
       [],
@@ -1119,13 +1121,13 @@ console.log(pageSales,"pageSales");
                       </div>
                     </td>
                     <td className="whitespace-nowrap px-4 py-2 text-right font-semibold">
-                      <span>{formatCurrency(item.amount)}</span>
+                      <span>{formatCurrency(displayedNetCollection(item))}</span>
                       {!item.isCreditRepayment && !item.isCollectionAdjustment && (item.discountAmount || 0) > 0 && (
                         <span className="mt-1 block text-[11px] font-medium text-[#9a6700]">
                           Discount {formatCurrency(item.discountAmount || 0)}
                         </span>
                       )}
-                      {(item.couponAmount || 0) > 0 && <span className="mt-1 block text-[11px] font-medium text-[#5940a5]">Coupon {formatCurrency(item.couponAmount || 0)}</span>}
+                      {(item.couponAmount || 0) > 0 && (item.isCreditRepayment || item.isCollectionAdjustment) && <span className="mt-1 block text-[11px] font-medium text-[#5940a5]">Coupon {formatCurrency(item.couponAmount || 0)}</span>}
                       {item.isCreditRepayment && item.billTotal !== undefined && (
                         <span className="mt-1 block text-[11px] font-medium text-[#68645e]">
                           Bill total {formatCurrency(item.billTotal)}
@@ -1362,7 +1364,7 @@ console.log(pageSales,"pageSales");
             <thead><tr><th>Date &amp; time</th><th>Bill number</th><th>Product name</th><th>Net collection</th><th>Bill total (₹)</th><th>Discount given (₹)</th><th>Payment mode</th></tr></thead>
             <tbody>
               {filteredSales.map((sale) => <tr key={sale.id}>
-                <td>{formatSaleDateTime(sale.dateTime)}</td><td>{sale.billNumber}</td><td style={{ whiteSpace: 'pre-line' }}>{sale.itemsList}</td><td>{formatCurrency(sale.amount)}{(sale.couponAmount || 0) > 0 && <small style={{ display: 'block', color: '#5940a5' }}>Coupon {formatCurrency(sale.couponAmount || 0)}</small>}</td><td>{sale.isCreditRepayment && sale.billTotal !== undefined ? formatCurrency(sale.billTotal) : '—'}</td><td>{(sale.discountAmount || 0) > 0 ? formatCurrency(sale.discountAmount || 0) : '—'}</td><td>{sale.paymentMode}</td>
+                <td>{formatSaleDateTime(sale.dateTime)}</td><td>{sale.billNumber}</td><td style={{ whiteSpace: 'pre-line' }}>{sale.itemsList}</td><td>{formatCurrency(displayedNetCollection(sale))}{(sale.couponAmount || 0) > 0 && (sale.isCreditRepayment || sale.isCollectionAdjustment) && <small style={{ display: 'block', color: '#5940a5' }}>Coupon {formatCurrency(sale.couponAmount || 0)}</small>}</td><td>{sale.isCreditRepayment && sale.billTotal !== undefined ? formatCurrency(sale.billTotal) : '—'}</td><td>{(sale.discountAmount || 0) > 0 ? formatCurrency(sale.discountAmount || 0) : '—'}</td><td>{sale.paymentMode}</td>
               </tr>)}
               {filteredSales.length === 0 && <tr><td colSpan={7} className="register-print-empty">No sales in this range.</td></tr>}
               {matchingSales.length > 0 && <tr><td colSpan={3}><strong>Net collection total</strong></td><td><strong>{formatCurrency(printPaymentsTotal)}</strong></td><td /><td /><td /></tr>}
