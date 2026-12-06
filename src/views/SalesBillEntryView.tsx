@@ -1340,20 +1340,18 @@ export const SalesBillEntryView: React.FC = () => {
                 htmlFor="bill-discount"
               >
                 <span>Discount (₹)</span>
-                <input
+                <NumericTextInput
                   id="bill-discount"
-                  type="number"
+                  maxDecimals={0}
                   min="0"
                   max={grossSubtotal}
-                  step="1"
-                  value={billDiscount || ""}
+                  value={billDiscount ? String(billDiscount) : ""}
                   placeholder="0"
-                  onChange={(e) => {
-                    if (!/^\d*$/.test(e.target.value)) return;
+                  onValueChange={(value) => {
                     setBillDiscount(
                       Math.min(
                         grossSubtotal,
-                        Math.max(0, Number(e.target.value) || 0),
+                        Math.max(0, Number(value) || 0),
                       ),
                     );
                   }}
@@ -1624,9 +1622,11 @@ export const SalesBillEntryView: React.FC = () => {
               className="flex min-h-12 flex-1 items-center justify-center gap-2 rounded-xl bg-[#ffc21a] text-base font-bold text-[#171717] shadow-sm transition hover:bg-[#ffb900] disabled:cursor-not-allowed disabled:opacity-50"
               onClick={handleCompleteSale}
             >
-              <span className="material-symbols-outlined text-[20px]">
-                {savingSale ? "hourglass_top" : "check_circle"}
-              </span>
+              {savingSale ? (
+                <LoaderCircle size={18} className="animate-spin" aria-hidden="true" />
+              ) : (
+                <span className="material-symbols-outlined text-[20px]">check_circle</span>
+              )}
               <span>{savingSale ? "Saving sale…" : "Complete sale"}</span>
             </button>
             </div>
