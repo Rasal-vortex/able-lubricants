@@ -1,10 +1,12 @@
 import React, { useEffect, useRef, useState } from "react";
 import { motion } from "motion/react";
+import { Plus } from "lucide-react";
 import { useApp } from "../context/AppContext";
 import { PurchaseLineItem } from "../types";
 import { formatCurrency } from "../utils/currency";
 import { ApiUnit, SupplierPaymentMethod } from "../services/api";
 import { UnitEditorModal } from "../components/UnitEditorModal";
+import { SupplierCreateModal } from "../components/SupplierCreateModal";
 import { NumericTextInput } from "../components/ui/NumericTextInput";
 import { isUnitQuantityInputValid, isUnitQuantityValid } from "../utils/unitQuantity";
 import { getUnitPricingLabel, priceColumnLabel, quantityColumnLabel } from "../utils/unitLabels";
@@ -31,6 +33,7 @@ export const PurchaseBillEntryView: React.FC = () => {
     createBrand,
     createUnit,
     suppliers,
+    addSupplier,
     addProduct,
     addPurchaseBill,
     showToast,
@@ -108,6 +111,7 @@ export const PurchaseBillEntryView: React.FC = () => {
   const [catalogName, setCatalogName] = useState("");
   const [catalogSaving, setCatalogSaving] = useState(false);
   const [unitEditorOpen, setUnitEditorOpen] = useState(false);
+  const [addPartyOpen, setAddPartyOpen] = useState(false);
   const subtotal = items.reduce(
     (sum, item) => sum + item.quantity * item.purchaseRate,
     0,
@@ -492,13 +496,16 @@ export const PurchaseBillEntryView: React.FC = () => {
           <section className="rounded-2xl border border-[#e9e3d9] bg-white p-4 shadow-[0_3px_12px_rgba(37,27,12,.06)] md:p-5">
             <h2 className="mb-4 flex items-center gap-2 text-lg font-bold text-[#272727]"><span className="flex h-9 w-9 items-center justify-center text-[#9c6a00]"><span className="material-symbols-outlined">description</span></span>Purchase details</h2>
             <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-              <label className="flex flex-col gap-1.5 text-sm font-semibold text-[#77736d]">
-                <span>Supplier <span className="text-red-600">*</span></span>
-                <select required value={partyName} onChange={(e) => setPartyName(e.target.value)} className="h-11 rounded-lg border border-[#e8e4dd] bg-[#f8f7f4] px-3 text-[#272727] outline-none transition focus:border-[#c58a00] focus:bg-white focus:ring-2 focus:ring-[#f5e7c3]">
+              <div className="flex flex-col gap-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label htmlFor="purchase-supplier" className="text-sm font-semibold text-[#77736d]">Supplier <span className="text-red-600">*</span></label>
+                  <button type="button" onClick={() => setAddPartyOpen(true)} className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-xs font-semibold text-[#9c6a00] transition hover:bg-[#fff4d9] hover:text-[#765000] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#c58a00]"><Plus size={14} aria-hidden="true" />Add party</button>
+                </div>
+                <select id="purchase-supplier" required value={partyName} onChange={(e) => setPartyName(e.target.value)} className="h-11 rounded-lg border border-[#e8e4dd] bg-[#f8f7f4] px-3 text-[#272727] outline-none transition focus:border-[#c58a00] focus:bg-white focus:ring-2 focus:ring-[#f5e7c3]">
                   <option value="">Select supplier</option>
                   {suppliers.map((s) => <option key={s.id} value={s.name}>{s.name}</option>)}
                 </select>
-              </label>
+              </div>
               <label className="flex flex-col gap-1.5 text-sm font-semibold text-[#77736d]">Supplier invoice number
                 <input required value={billNumber} onChange={(e) => setBillNumber(e.target.value)} className="h-11 rounded-lg border border-[#e8e4dd] bg-[#f8f7f4] px-3 text-[#272727] outline-none transition focus:border-[#c58a00] focus:bg-white focus:ring-2 focus:ring-[#f5e7c3]" />
               </label>
@@ -711,6 +718,13 @@ export const PurchaseBillEntryView: React.FC = () => {
         </div>
       )}
       {unitEditorOpen && <UnitEditorModal units={units} onSave={saveUnit} onClose={() => setUnitEditorOpen(false)} />}
+      <SupplierCreateModal
+        open={addPartyOpen}
+        onCreate={addSupplier}
+        onCreated={setPartyName}
+        onClose={() => setAddPartyOpen(false)}
+        onError={(error) => showToast(error instanceof Error ? error.message : "Unable to save the supplier.", "error")}
+      />
       </div>
     </div>
   );
