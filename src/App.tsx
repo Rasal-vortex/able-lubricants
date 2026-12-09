@@ -26,8 +26,12 @@ const MainLayout: React.FC = () => {
 
   if (!authSession) return <LoginView />;
 
+  const isRestrictedStaffScreen = authSession.user.role !== 'ADMIN' &&
+    (activeScreen === 'coupons' || activeScreen === 'reports-and-profit-calculation');
+  const visibleScreen = isRestrictedStaffScreen ? 'dashboard' : activeScreen;
+
   const renderActiveScreen = () => {
-    switch (activeScreen) {
+    switch (visibleScreen) {
       case 'dashboard':
         return <DashboardView />;
       case 'product-entry':
@@ -62,8 +66,8 @@ const MainLayout: React.FC = () => {
         <Header />
 
         {/* Primary Page Canvas */}
-        <main className={`relative min-h-screen bg-[#f8f5f0] px-3 pb-6 pt-[68px] sm:px-3 sm:pb-8 ${activeScreen === 'dashboard' ? 'dashboard-canvas' : ''}`}>
-          <div className={`${activeScreen === 'dashboard' ? 'w-full' : 'mx-auto w-full max-w-7xl'}`}>
+        <main className={`relative min-h-screen bg-[#f8f5f0] px-3 pb-6 pt-[68px] sm:px-3 sm:pb-8 ${visibleScreen === 'dashboard' ? 'dashboard-canvas' : ''}`}>
+          <div className={`${visibleScreen === 'dashboard' ? 'w-full' : 'mx-auto w-full max-w-7xl'}`}>
             {renderActiveScreen()}
           </div>
         </main>

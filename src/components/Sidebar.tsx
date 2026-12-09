@@ -53,7 +53,8 @@ const NAV_GROUPS: { title: string; items: NavItem[] }[] = [
 ];
 
 export const Sidebar: React.FC = () => {
-  const { activeScreen, setActiveScreen } = useApp();
+  const { activeScreen, setActiveScreen, authSession } = useApp();
+  const isAdmin = authSession?.user.role === "ADMIN";
 
   return (
     <aside className="fixed left-0 top-0 z-50 flex h-full w-[190px] select-none flex-col border-r border-[#e8e1d7] bg-[#fffdf9]">
@@ -78,13 +79,18 @@ export const Sidebar: React.FC = () => {
       </button>
 
       <nav className="sidebar-nav-scroll relative z-10 flex-1 space-y-5 overflow-y-auto px-2.5 py-3 pb-32">
-        {NAV_GROUPS.map((group) => (
+        {NAV_GROUPS.map((group) => {
+          const visibleItems = group.items.filter((item) =>
+            isAdmin || (item.id !== "coupons" && item.id !== "reports-and-profit-calculation"),
+          );
+          if (!visibleItems.length) return null;
+          return (
           <section key={group.title}>
             {group.title && <h2 className="sidebar-section-title mb-2 px-3 text-[11px] font-bold uppercase tracking-[.07em] text-[#878178]">
               {group.title}
             </h2>}
             <div className="space-y-0.5">
-              {group.items.map((item) => {
+              {visibleItems.map((item) => {
                 const active = activeScreen === item.id;
                 return (
                   <motion.button
@@ -111,7 +117,8 @@ export const Sidebar: React.FC = () => {
               })}
             </div>
           </section>
-        ))}
+          );
+        })}
       </nav>
       <div className="sidebar-oil-art pointer-events-none absolute bottom-0 left-0 z-0 h-[160px] w-full overflow-hidden" aria-hidden="true">
         <img

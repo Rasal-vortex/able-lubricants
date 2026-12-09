@@ -8,6 +8,7 @@ import { DEFAULT_PAGE_SIZE, getPageRecords, getPaginationRange, PaginationContro
 
 export const CreditBillManagementView: React.FC = () => {
   const {
+    authSession,
     creditBills,
     creditBillLoading,
     creditBillError,
@@ -25,6 +26,7 @@ export const CreditBillManagementView: React.FC = () => {
     supplierLedger,
     recordSupplierPayment,
   } = useApp();
+  const isAdmin = authSession?.user.role === 'ADMIN';
 
   const [creditView, setCreditView] = useState<'customers' | 'suppliers'>('customers');
   const [customerFilter, setCustomerFilter] = useState('ALL');
@@ -586,7 +588,7 @@ export const CreditBillManagementView: React.FC = () => {
                       >
                         <span className="material-symbols-outlined text-[17px]">print</span>
                       </button>
-                      {bill.saleId && bill.status !== 'Cancelled' && isCancellationAllowed(bill) ? (
+                      {isAdmin && bill.saleId && bill.status !== 'Cancelled' && isCancellationAllowed(bill) ? (
                         <button className="inline-flex h-7 items-center gap-1 rounded-lg px-2 text-error transition-colors hover:bg-error-container/40 disabled:opacity-50" title="Cancel this sale and safely reverse its stock and credit" aria-label={`Cancel sale ${bill.invoiceReference || bill.billNumber}`} type="button" disabled={savingCancellation} onClick={() => openCancelSale(bill)}>
                           <RotateCcw size={14} aria-hidden="true" /><span className="text-xs font-semibold">Cancel</span>
                         </button>
@@ -594,7 +596,7 @@ export const CreditBillManagementView: React.FC = () => {
                         <button className="inline-flex h-7 items-center gap-1 rounded-lg bg-primary px-2 text-xs font-semibold text-on-primary hover:bg-primary-container" title="Settle pending customer refund" type="button" onClick={() => openSettleRefund(bill)}>
                           Refund {formatCurrency(bill.refundPayable || 0)}
                         </button>
-                      ) : !bill.saleId ? (
+                      ) : isAdmin && !bill.saleId ? (
                         <button className="flex h-7 w-7 items-center justify-center rounded-lg text-error transition-colors hover:bg-error-container/40 disabled:cursor-not-allowed disabled:text-outline/50 disabled:hover:bg-transparent" title={(bill.paidAmount || 0) > 0 ? 'Bills with payment history cannot be deleted' : 'Delete credit bill'} aria-label={`Delete credit bill ${bill.billNumber}`} type="button" disabled={(bill.paidAmount || 0) > 0 || deletingCreditBill} onClick={() => setDeleteModalBill(bill)}>
                           <Trash2 size={15} aria-hidden="true" />
                         </button>
