@@ -62,10 +62,10 @@ export class ApiClientError extends Error {
     message: string,
     public readonly status?: number,
     public readonly fieldErrors: Array<{ field?: string; message?: string }> = [],
-    options: { kind?: 'timeout' | 'connection'; mutation?: boolean } = {},
+    options: { kind?: 'timeout' | 'connection'; mutation?: boolean; authAttempt?: boolean } = {},
   ) {
     const technicalMessage = message;
-    const outcomeUnknown = Boolean(options.mutation && (options.kind === 'timeout' || options.kind === 'connection' || (status !== undefined && status >= 500)));
+    const outcomeUnknown = Boolean(!options.authAttempt && options.mutation && (options.kind === 'timeout' || options.kind === 'connection' || (status !== undefined && status >= 500)));
     let userMessage: string;
     if (outcomeUnknown) {
       userMessage = 'Unable to confirm your transaction. It may have been saved. Please verify before submitting again.';
@@ -73,6 +73,8 @@ export class ApiClientError extends Error {
       userMessage = 'The system is taking longer than expected. Please try again.';
     } else if (options.kind === 'connection') {
       userMessage = 'Unable to connect. Please check your internet connection and try again.';
+    } else if (options.authAttempt && status === 401) {
+      userMessage = 'Incorrect email or password.';
     } else if (status === 401) {
       userMessage = 'Your session has expired. Please sign in again.';
     } else if (status === 403) {
@@ -172,7 +174,7 @@ async function requestEnvelope<T>(
         body.message || body.error || `Request failed (${response.status})`,
         response.status,
         body.errors || [],
-        { mutation },
+        { mutation, authAttempt: path === '/auth/login' },
       );
     }
     if (response.status === 204) {
@@ -184,10 +186,10 @@ async function requestEnvelope<T>(
     return body;
   } catch (error) {
     if (controller.signal.aborted) {
-      throw new ApiClientError(`Request timed out after ${timeoutMs}ms`, undefined, [], { kind: 'timeout', mutation });
+      throw new ApiClientError(`Request timed out after ${timeoutMs}ms`, undefined, [], { kind: 'timeout', mutation, authAttempt: path === '/auth/login' });
     }
     if (error instanceof TypeError) {
-      throw new ApiClientError('Network request failed', undefined, [], { kind: 'connection', mutation });
+      throw new ApiClientError('Network request failed', undefined, [], { kind: 'connection', mutation, authAttempt: path === '/auth/login' });
     }
     throw error;
   } finally {

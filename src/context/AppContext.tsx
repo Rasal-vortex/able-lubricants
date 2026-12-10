@@ -649,7 +649,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       throw new Error('Sign-in could not be completed. Please try again.');
     }
     if (session.user.role !== expectedRole) {
-      throw new Error(`This account is ${session.user.role === 'ADMIN' ? 'an Admin' : 'a Staff'} account. Select the matching account type.`);
+      throw new Error('Please select the correct account type.');
     }
     localStorage.setItem(AUTH_SESSION_KEY, JSON.stringify(session));
     setAuthSession(session);
